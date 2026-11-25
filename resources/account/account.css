@@ -1,0 +1,72 @@
+/* 账号信息卡 */
+.account {
+  width: 1100px;
+}
+
+.lv {
+  margin-left: 8px;
+  font-size: 20px;
+  color: var(--gold);
+  vertical-align: middle;
+}
+
+.idbox {
+  flex-shrink: 0;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: rgba(18, 27, 48, 0.86);
+  border: 1px solid var(--line);
+  text-align: right;
+}
+
+.idline {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.idk {
+  color: var(--muted);
+}
+
+.idv {
+  color: var(--text);
+  letter-spacing: 0.04em;
+}
+
+.highlight {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 12px 0;
+  padding: 12px 18px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgba(243, 200, 75, 0.16), rgba(243, 200, 75, 0.03) 70%);
+  border: 1px solid rgba(243, 200, 75, 0.3);
+}
+
+.pull {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.pull-num {
+  font-size: 28px;
+  color: var(--gold);
+}
+
+.pull-label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.login {
+  font-size: 14px;
+  color: var(--text);
+}

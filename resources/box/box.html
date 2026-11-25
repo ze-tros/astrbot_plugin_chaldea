@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <title>{{ title }}</title>
+  <link rel="stylesheet" href="{{ pluResPath }}common/base.css">
+  <link rel="stylesheet" href="{{ pluResPath }}box/box.css">
+</head>
+
+<body>
+  <div class="card box">
+    <header class="top">
+      <div>
+        <h1 class="title">{{ title }}</h1>
+        <p class="subtitle">{{ subtitle }} · 共 {{ total }} 位 · 五星 {{ five }} 位</p>
+      </div>
+      <span class="badge badge-plain">第 {{ page }} / {{ pages }} 页</span>
+    </header>
+
+    {% if rows %}
+    <div class="box-grid">
+      {% for row in rows %}
+      <div class="box-tile">
+        {% if row.face %}
+        <img class="face face-lg rarity-{{ row.rarity }}" src="{{ row.face }}" alt="" onerror="this.style.visibility='hidden'">
+        {% else %}
+        <div class="face face-lg rarity-{{ row.rarity }}"></div>
+        {% endif %}
+        <div class="box-name" title="{{ row.name }}">{{ row.name }}</div>
+        <div class="stars stars-{{ row.rarity }}">{{ '★' * row.rarity }}<span class="box-meta">{{ row.classLabel }} · Lv.{{ row.lv }}</span></div>
+        <div class="box-stats" style="min-height: 22px;">
+          <span class="chip">再临 {{ row.ascension }}</span>
+          <span class="chip {{ 'chip-gold' if row.skillsMax }}">技能 {{ row.skills }}</span>
+          <span class="chip">宝具 {{ row.np }}</span>
+          {% if row.grail %}<span class="chip chip-gold">圣杯 {{ row.grail }}</span>{% endif %}
+        </div>
+        <div class="box-flags">
+          {% if row.locked %}<span class="flag">锁定</span>{% endif %}
+          {% if row.storage %}<span class="flag">仓库</span>{% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty">没有符合条件的从者</div>
+    {% endif %}
+
+    <footer class="foot">
+      <span>同步 {{ capturedAt }}{% if nextTip %} · 下一页：{{ nextTip }}{% endif %}</span>
+      <span>{{ copyright }}</span>
+    </footer>
+  </div>
+</body>
+
+</html>

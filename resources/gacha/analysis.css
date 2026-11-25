@@ -1,0 +1,237 @@
+/* 抽卡分析卡 */
+.analysis {
+  width: 1140px;
+}
+
+.account {
+  margin-left: 10px;
+  font-size: 17px;
+  color: var(--muted);
+  vertical-align: middle;
+}
+
+.two-col {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.two-col .section {
+  margin-top: 0;
+}
+
+.note {
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.pity-targets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.pity-target {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: rgba(11, 18, 34, 0.6);
+  border: 1px solid rgba(38, 52, 85, 0.8);
+}
+
+.pity-target.is-got {
+  border-color: rgba(243, 200, 75, 0.45);
+  background: rgba(243, 200, 75, 0.07);
+}
+
+.pity-target-main {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.pity-name {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.got {
+  color: var(--gold);
+}
+
+.bar-lg {
+  height: 30px;
+  border-radius: 15px;
+}
+
+.bar-lg .bar-inner {
+  border-radius: 15px 0 0 15px;
+}
+
+.pity-resets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.reset-chip {
+  padding: 1px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--gold);
+  background: rgba(243, 200, 75, 0.1);
+  border: 1px solid rgba(243, 200, 75, 0.28);
+}
+
+.hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.hist-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px dashed rgba(38, 52, 85, 0.8);
+  font-size: 13px;
+}
+
+.hist-row:last-child {
+  border-bottom: 0;
+}
+
+.hist-gap {
+  flex: 0 0 52px;
+  color: var(--gold);
+}
+
+.hist-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+
+.hist-name,
+.hist-banner {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hist-banner {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.hist-date {
+  color: var(--muted);
+}
+
+.section-hint {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.banners {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.banner {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(11, 18, 34, 0.62);
+  border: 1px solid rgba(38, 52, 85, 0.8);
+}
+
+.banner-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.banner-name {
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.infer {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 18px;
+  color: #a9c4ff;
+  background: rgba(84, 132, 255, 0.16);
+}
+
+.banner-period {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.banner-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin-top: 3px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.banner-metrics b {
+  color: var(--text);
+}
+
+.five-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.five-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text);
+  background: rgba(243, 200, 75, 0.08);
+  border: 1px solid rgba(243, 200, 75, 0.22);
+}
+
+.five-chip em {
+  font-style: normal;
+  color: var(--gold);
+}
+
+.data-note {
+  position: relative;
+  z-index: 1;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <title>{{ helpCfg.title }}</title>
+  <link rel="stylesheet" href="{{ pluResPath }}common/base.css">
+  <link rel="stylesheet" href="{{ pluResPath }}help/help.css">
+</head>
+
+<body>
+  <div class="card help" style="width: 1240px;">
+    <header class="top">
+      <div>
+        <h1 class="title">{{ helpCfg.title }}</h1>
+        <p class="subtitle">{{ helpCfg.subTitle }} · 所有指令以 <b>fgo</b> 开头</p>
+      </div>
+      <span class="badge">v{{ version }}</span>
+    </header>
+
+    {% for group in helpGroup %}
+    <section class="section">
+      <h2 class="section-title">{{ group.group }}</h2>
+      <div class="help-grid">
+        {% for item in group.list %}
+        <div class="help-item">
+          <div class="help-cmd">{{ item.title }}</div>
+          <div class="help-desc">{{ item.desc }}</div>
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+    {% endfor %}
+
+    <div class="note">
+      仅支持国服（安卓 B 服 / 苹果服）。账号通过 B 站扫码登录绑定，登录后插件以只读方式拉取账号数据与召唤履历；登录凭据只保存在机器人本机，`fgo删除账号` 会一并删除。同步数据时相当于登录一次游戏。
+    </div>
+
+    <footer class="foot">
+      <span>{{ copyright }}</span>
+      <span>渲染不可用时自动降级为文本</span>
+    </footer>
+  </div>
+</body>
+
+</html>

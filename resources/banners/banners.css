@@ -1,0 +1,93 @@
+/* 当前卡池 / 卡池预告卡 */
+.banners {
+  width: 1100px;
+}
+
+.list {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(24, 36, 63, 0.82);
+  border: 1px solid var(--line);
+}
+
+.banner-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.banner-name {
+  font-size: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.banner-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.banner-featured {
+  flex: 0 0 360px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.feat {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 168px;
+}
+
+.feat-name {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.countdown {
+  flex: 0 0 118px;
+  text-align: right;
+}
+
+.cd-num {
+  display: block;
+  font-size: 17px;
+  color: var(--gold);
+}
+
+.cd-label {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.soon .cd-num {
+  color: #a9c4ff;
+}
+
+.empty {
+  padding: 34px;
+  text-align: center;
+  font-size: 16px;
+  color: var(--muted);
+  border-radius: 12px;
+  border: 1px dashed var(--line);
+}

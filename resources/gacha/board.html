@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <title>{{ title }}</title>
+  <link rel="stylesheet" href="{{ pluResPath }}common/base.css">
+  <link rel="stylesheet" href="{{ pluResPath }}gacha/board.css">
+</head>
+
+<body>
+  <div class="card board">
+    <header class="top">
+      <div>
+        <h1 class="title">{{ title }}</h1>
+        <p class="subtitle">{{ subtitle }}</p>
+      </div>
+      <span class="badge badge-plain">{{ rows | length }} 人</span>
+    </header>
+
+    <div class="table">
+      <div class="tr th">
+        <span>排名</span><span>御主</span><span>总抽数</span><span>五星</span><span>平均出五星</span><span>UP 率</span><span>评价</span>
+      </div>
+      {% for row in rows %}
+      <div class="tr {{ 'top' if row.rank <= 3 }}">
+        <span class="rank {{ 'rank-' ~ row.rank }}">{{ '#' ~ row.rank }}</span>
+        <span class="name" title="{{ row.name }}">{{ row.name }}</span>
+        <span>{{ '{:,}'.format(row.total) }}</span>
+        <span>{{ row.five }}</span>
+        <span class="avg">{{ row.avg ~ '抽' if row.avg is not none else '-' }}</span>
+        <span>{{ row.upRate ~ '%' if row.upRate is not none else '-' }}</span>
+        <span class="luck">{{ row.luck }}</span>
+      </div>
+      {% endfor %}
+    </div>
+
+    <footer class="foot">
+      <span>仅统计本{{ '群' if '本群' in subtitle else '人' }}已同步 / 导入的本地记录 · 生成 {{ generatedAt }}</span>
+      <span>{{ copyright }}</span>
+    </footer>
+  </div>
+</body>
+
+</html>

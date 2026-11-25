@@ -1,0 +1,140 @@
+/* 卡池召唤统计卡 */
+.counts {
+  width: 1100px;
+}
+
+.rows {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: rgba(24, 36, 63, 0.82);
+  border: 1px solid var(--line);
+}
+
+.num {
+  flex: 0 0 86px;
+  font-size: 20px;
+  text-align: right;
+  color: var(--gold);
+}
+
+.row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.row-name {
+  font-size: 15px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.flag-open {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--green);
+  background: rgba(74, 222, 128, 0.12);
+}
+
+.flag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--silver);
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.row-muted .num {
+  color: var(--silver);
+}
+
+.row-muted .row-name {
+  color: var(--muted);
+}
+
+.chips {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.chip {
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  color: var(--muted);
+  background: rgba(24, 36, 63, 0.82);
+  border: 1px solid var(--line);
+}
+
+.chip b {
+  margin-left: 4px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.row-featured {
+  flex: 0 0 400px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.feat {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 190px;
+}
+
+.feat-name {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.empty {
+  position: relative;
+  z-index: 1;
+  margin-top: 14px;
+  padding: 34px;
+  text-align: center;
+  font-size: 16px;
+  color: var(--muted);
+  border-radius: 12px;
+  border: 1px dashed var(--line);
+}
+
+.note {
+  position: relative;
+  z-index: 1;
+  margin-top: 8px;
+  font-size: 12px;
+}

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <title>{{ title }}</title>
+  <link rel="stylesheet" href="{{ pluResPath }}common/base.css">
+  <link rel="stylesheet" href="{{ pluResPath }}gacha-counts/gacha-counts.css">
+</head>
+
+<body>
+  <div class="card counts">
+    <header class="top">
+      <div>
+        <h1 class="title">{{ title }}</h1>
+        <p class="subtitle">{{ subtitle }} · 合计 {{ '{:,}'.format(totalPulls) }} 抽 · {{ bannerCount }} 个卡池</p>
+        <p class="muted note">{{ note }}</p>
+      </div>
+      <span class="badge badge-plain">第 {{ page }} / {{ pages }} 页{% if sortedByMost %} · 按抽数{% endif %}</span>
+    </header>
+
+    <div class="chips">
+      {% for item in summary %}<span class="chip">{{ item.label }} <b>{{ item.value }}</b></span>{% endfor %}
+    </div>
+
+    {% if rows %}
+    <div class="rows">
+      {% for row in rows %}
+      <div class="row {{ 'row-muted' if row.friend }}">
+        <div class="num">{{ '{:,}'.format(row.num) }}</div>
+        <div class="row-main">
+          <div class="row-name" title="{{ row.name }}">
+            {{ row.name }}
+            {% if row.open %}<span class="flag-open">进行中</span>{% endif %}
+            {% if row.friend or row.category == 'lucky_bag' or row.category == 'unknown' %}
+            <span class="flag">{{ row.categoryLabel }}</span>
+            {% endif %}
+          </div>
+          <div class="row-sub">卡池 {{ row.gachaId }} · 记录于 {{ row.recordedAt }}</div>
+        </div>
+        <div class="row-featured">
+          {% for item in row.featured %}
+          <div class="feat">
+            {% if item.face %}
+            <img class="face face-sm rarity-{{ item.rarity }}" src="{{ item.face }}" alt="" onerror="this.style.visibility='hidden'">
+            {% endif %}
+            <span class="feat-name">{{ item.name }}</span>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty">账号数据中没有卡池召唤记录</div>
+    {% endif %}
+
+    <footer class="foot">
+      <span>同步 {{ capturedAt }}{% if nextTip %} · 下一页：{{ nextTip }}{% endif %}</span>
+      <span>{{ copyright }}</span>
+    </footer>
+  </div>
+</body>
+
+</html>

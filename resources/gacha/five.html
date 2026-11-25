@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <title>{{ title }}</title>
+  <link rel="stylesheet" href="{{ pluResPath }}common/base.css">
+  <link rel="stylesheet" href="{{ pluResPath }}gacha/five.css">
+</head>
+
+<body>
+  <div class="card five">
+    <header class="top">
+      <div>
+        <h1 class="title">{{ title }} <span class="account">{{ accountName }}</span></h1>
+        <p class="subtitle">{{ subtitle }} · 第 {{ page }} / {{ pages }} 页</p>
+      </div>
+    </header>
+
+    {% if tiles %}
+    <div class="stats stats-4">
+      {% for tile in tiles %}
+      <div class="stat {{ 'stat-gold' if tile.tone == 'gold' }}">
+        <span class="stat-label">{{ tile.label }}</span>
+        <span class="stat-value">{{ tile.value }}</span>
+        <span class="stat-sub">{{ tile.sub }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if rows %}
+    <div class="five-grid">
+      {% for row in rows %}
+      <div class="five-tile {{ 'is-gone' if row.gone }}">
+        {% if row.face %}
+        <img class="face face-lg rarity-{{ row.rarity }}" src="{{ row.face }}" alt="" onerror="this.style.visibility='hidden'">
+        {% else %}
+        <div class="face face-lg rarity-{{ row.rarity }}"></div>
+        {% endif %}
+        <div class="five-name" title="{{ row.name }}">{{ row.name }}</div>
+        <div class="stars stars-{{ row.rarity }}">{{ '★' * row.rarity }}<span class="five-meta">{{ row.classLabel }}</span></div>
+        <div class="five-np">宝具 {{ row.np }}<span class="muted"> · 持有 {{ row.copies }} 张</span></div>
+        {% if row.totalGet is not none %}
+        <div class="five-total">累计获得 {{ row.totalGet }} 张</div>
+        {% endif %}
+        {% if row.gone %}<div class="five-gone">已不在从者箱</div>{% endif %}
+        {% if row.firstAt %}<div class="five-date">{{ row.firstAt }}</div>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty">还没有这一星级的从者记录</div>
+    {% endif %}
+
+    <footer class="foot">
+      <span>{{ hint }}{% if nextTip %} · 下一页：{{ nextTip }}{% endif %}</span>
+      <span>{{ copyright }}</span>
+    </footer>
+  </div>
+</body>
+
+</html>

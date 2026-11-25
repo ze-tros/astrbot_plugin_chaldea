@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <title>{{ title }}</title>
+  <link rel="stylesheet" href="{{ pluResPath }}common/base.css">
+  <link rel="stylesheet" href="{{ pluResPath }}banners/banners.css">
+</head>
+
+<body>
+  <div class="card banners">
+    <header class="top">
+      <div>
+        <h1 class="title">{{ title }}</h1>
+        <p class="subtitle">{{ subtitle }}</p>
+      </div>
+      <span class="badge badge-plain">数据 {{ dataVersion }}</span>
+    </header>
+
+    <div class="list">
+      {% for row in rows %}
+      <div class="banner">
+        <div class="banner-main">
+          <div class="banner-name" title="{{ row.name }}">{{ row.name }}</div>
+          <div class="banner-sub">卡池 {{ row.gachaId }} · {% if upcoming %}{{ row.startsAt }} 开启{% else %}{{ row.endsAt }} 结束{% endif %}</div>
+        </div>
+        <div class="banner-featured">
+          {% for item in row.featured %}
+          <div class="feat">
+            {% if item.face %}
+            <img class="face face-sm rarity-{{ item.rarity }}" src="{{ item.face }}" alt="" onerror="this.style.visibility='hidden'">
+            {% endif %}
+            <span class="feat-name">{{ item.name }}</span>
+          </div>
+          {% endfor %}
+        </div>
+        <div class="countdown {{ 'soon' if upcoming }}">
+          <span class="cd-num">{{ row.startsIn if upcoming else row.endsIn }}</span>
+          <span class="cd-label">{{ '后开启' if upcoming else '后结束' }}</span>
+        </div>
+      </div>
+      {% else %}
+      <div class="empty">暂无数据</div>
+      {% endfor %}
+    </div>
+
+    <footer class="foot">
+      <span>生成 {{ generatedAt }}</span>
+      <span>{{ copyright }}</span>
+    </footer>
+  </div>
+</body>
+
+</html>

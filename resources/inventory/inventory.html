@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <title>{{ title }}</title>
+  <link rel="stylesheet" href="{{ pluResPath }}common/base.css">
+  <link rel="stylesheet" href="{{ pluResPath }}inventory/inventory.css">
+</head>
+
+<body>
+  <div class="card inv">
+    <header class="top">
+      <div>
+        <h1 class="title">{{ title }}</h1>
+        <p class="subtitle">{{ subtitle }} · {{ total }} 种 · 第 {{ page }} / {{ pages }} 页</p>
+      </div>
+      <div class="tabs">
+        {% for tab in tabs %}
+        <span class="tab {{ 'tab-active' if tab.active }}">{{ tab.label }} {{ tab.count }}</span>
+        {% endfor %}
+      </div>
+    </header>
+
+    {% if rows %}
+    <div class="inv-grid">
+      {% for row in rows %}
+      <div class="inv-tile">
+        {% if row.face %}
+        <img class="face face-sm inv-icon" src="{{ row.face }}" alt="" onerror="this.style.visibility='hidden'">
+        {% else %}
+        <div class="face face-sm inv-icon"></div>
+        {% endif %}
+        <div class="inv-name" title="{{ row.name }}">{{ row.name }}</div>
+        <div class="inv-num">×{{ '{:,}'.format(row.num) }}</div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty">同步的账号数据中没有这一类道具</div>
+    {% endif %}
+
+    <footer class="foot">
+      <span>同步 {{ capturedAt }} · 切换分类：fgo素材 养成素材 / 棋子 / 硬币{% if nextTip %} · 下一页：{{ nextTip }}{% endif %}</span>
+      <span>{{ copyright }}</span>
+    </footer>
+  </div>
+</body>
+
+</html>

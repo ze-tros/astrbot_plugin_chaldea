@@ -1,0 +1,160 @@
+/* 确定召唤进度卡 */
+.pity {
+  width: 920px;
+}
+
+.account {
+  margin-left: 10px;
+  font-size: 17px;
+  color: var(--muted);
+  vertical-align: middle;
+}
+
+.note {
+  position: relative;
+  z-index: 1;
+  margin-top: 10px;
+  font-size: 13px;
+}
+
+.targets {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.target {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(24, 36, 63, 0.82);
+  border: 1px solid var(--line);
+}
+
+.target.is-got {
+  border-color: rgba(243, 200, 75, 0.45);
+  background: rgba(243, 200, 75, 0.07);
+}
+
+.target-main {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+}
+
+.target-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.got {
+  color: var(--gold);
+}
+
+.progress {
+  position: relative;
+  z-index: 1;
+  margin-top: 14px;
+  padding: 14px 16px 10px;
+  border-radius: 12px;
+  background: rgba(18, 27, 48, 0.86);
+  border: 1px solid var(--line);
+}
+
+.progress-head {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 17px;
+}
+
+.progress-head b {
+  color: var(--text);
+}
+
+.to-pity {
+  color: var(--gold);
+  font-size: 20px;
+}
+
+.bar-xl {
+  height: 34px;
+  border-radius: 17px;
+}
+
+.bar-xl .bar-inner {
+  border-radius: 17px 0 0 17px;
+}
+
+.hint {
+  position: relative;
+  z-index: 1;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.resets {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.resets-title {
+  margin-right: 6px;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.reset-chip {
+  padding: 2px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--gold);
+  background: rgba(243, 200, 75, 0.1);
+  border: 1px solid rgba(243, 200, 75, 0.28);
+}
+
+.rule {
+  position: relative;
+  z-index: 1;
+  margin-top: 12px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #dbe6ff;
+  background: rgba(84, 132, 255, 0.08);
+  border: 1px solid rgba(84, 132, 255, 0.24);
+}
+
+.rule-title {
+  font-size: 14px;
+  color: #a9c4ff;
+}
+
+.rule ul {
+  margin: 4px 0 0 18px;
+}
+
+.empty {
+  position: relative;
+  z-index: 1;
+  margin-top: 14px;
+  padding: 30px;
+  text-align: center;
+  font-size: 16px;
+  color: var(--muted);
+  border-radius: 12px;
+  border: 1px dashed var(--line);
+}

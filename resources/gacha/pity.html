@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <title>{{ title }}</title>
+  <link rel="stylesheet" href="{{ pluResPath }}common/base.css">
+  <link rel="stylesheet" href="{{ pluResPath }}gacha/pity.css">
+</head>
+
+<body>
+  <div class="card pity">
+    <header class="top">
+      <div>
+        <h1 class="title">{{ title }} <span class="account">{{ accountName }}</span></h1>
+        <p class="subtitle">{{ subtitle }}</p>
+      </div>
+      {% if targets %}<span class="badge">还差 {{ toPity }} 抽</span>{% else %}<span class="badge badge-plain">不适用</span>{% endif %}
+    </header>
+
+    {% if note %}<p class="muted note">{{ note }}</p>{% endif %}
+
+    {% if targets %}
+    <div class="targets">
+      {% for row in targets %}
+      <div class="target {{ 'is-got' if row.obtained }}">
+        {% if row.face %}
+        <img class="face face-lg" src="{{ row.face }}" alt="" onerror="this.style.visibility='hidden'">
+        {% endif %}
+        <div class="target-main">
+          <div class="target-name" title="{{ row.name }}">{{ row.name }}</div>
+          <div class="{{ 'got' if row.obtained else 'muted' }}">{{ '已获得 ×' ~ row.copies if row.obtained else '未获得' }}</div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="progress">
+      <div class="progress-head">
+        <span>本轮已召唤 <b>{{ counter }}</b> / {{ threshold }} 次</span>
+        <span class="muted">距确定召唤还差 <b class="to-pity">{{ toPity }}</b> 抽</span>
+      </div>
+      <div class="bar bar-xl">
+        <div class="bar-inner {{ 'bar-inner-hot' if percent >= 60 }}" style="width: {{ percent }}%;"></div>
+      </div>
+      <p class="hint">
+        本卡池累计 {{ pulled }} 抽{% if gamePulls is not none %} · 游戏内统计 {{ gamePulls }} 抽{% endif %}
+        {%- if not complete %} · 本地记录不全，进度可能偏小{% endif %}
+        {%- if daily %} · 日替卡池每日 0:00 重新计数{% endif %}
+      </p>
+    </div>
+
+    {% if resets %}
+    <div class="resets">
+      <div class="resets-title">计数重置记录</div>
+      {% for reset in resets %}<span class="reset-chip">第 {{ reset.at }} 抽获得 {{ reset.name }}，重新计数</span>{% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="rule">
+      <div class="rule-title">确定召唤规则（官方说明）</div>
+      <ul>
+        <li>限时推荐召唤中，前 329 次未获得推荐召唤对象的 ★5 从者时，第 330 次必定获得。</li>
+        <li>329 次以内获得、或第 330 次确定获得后，从下一次召唤重新计数。</li>
+        <li>多个卡池同时开放时分别计数；卡池结束后，次数不继承到其他卡池。</li>
+        <li>「＋1 次额外召唤」与付费圣晶石每日 1 次的「召唤 1 次」同样计数。</li>
+        <li>剧情卡池、友情点召唤不在对象内。</li>
+      </ul>
+    </div>
+    {% else %}
+    <div class="empty">该卡池没有标注 UP 五星从者，不适用确定召唤。</div>
+    {% endif %}
+
+    <footer class="foot">
+      <span>生成 {{ generatedAt }}</span>
+      <span>{{ copyright }}</span>
+    </footer>
+  </div>
+</body>
+
+</html>
