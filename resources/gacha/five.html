@@ -42,10 +42,12 @@
         <div class="stars stars-{{ row.rarity }}">{{ '★' * row.rarity }}<span class="five-meta">{{ row.classLabel }}</span></div>
         <div class="five-np">宝具 {{ row.np }}<span class="muted"> · 持有 {{ row.copies }} 张</span></div>
         {% if row.totalGet is not none %}
-        <div class="five-total">累计获得 {{ row.totalGet }} 张</div>
+        <div class="five-total">累计获得 {{ row.totalGet }} 张{% if row.summoned is not none and row.summoned != row.totalGet %} <span class="muted">（召唤获得 {{ row.summoned }} 张）</span>{% endif %}</div>
+        {% elif row.summoned is not none %}
+        <div class="five-total">召唤获得 {{ row.summoned }} 张</div>
         {% endif %}
         {% if row.gone %}<div class="five-gone">已不在从者箱</div>{% endif %}
-        {% if row.firstAt %}<div class="five-date">{{ row.firstAt }}</div>{% endif %}
+        {% if row.firstAt %}<div class="five-date">首张获得 {{ row.firstAt }}</div>{% endif %}
       </div>
       {% endfor %}
     </div>

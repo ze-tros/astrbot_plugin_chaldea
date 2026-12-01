@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable
 from .account import collection_totals, parse_toplogin, summarize_counts, table_sizes
 from .fgo_cn import FgoClient, FgoError, server_label
 from .gacha import parse_import_payload
-from .gamedata import GameData
+from .gamedata import BANNER_SOURCE_ATLAS, GameData
 
 MAX_HISTORY_BANNERS = 300
 """Banners fetched in one sync; the rest is left for the next run so nothing runs unbounded."""
@@ -83,7 +83,8 @@ def plan_history(
 
     Friend-point banners and ids the game data does not know are skipped: their rows could not
     be told apart from ordinary summons. Banners whose counter is unchanged since ``synced``
-    are skipped too.
+    are skipped too, and so are the banners of the supplement: they closed years before the
+    game's history begins, so there is nothing left to fetch.
     """
     done = {str(key): int(value or 0) for key, value in (synced or {}).items()}
     todo: list[tuple[int, int]] = []
@@ -104,6 +105,8 @@ def plan_history(
         banner = game_data.banner_by_id(gacha_id)
         if banner is None or banner.gacha_type == "friendPoint":
             skipped += 1
+            continue
+        if banner.source != BANNER_SOURCE_ATLAS:
             continue
         if done.get(str(gacha_id)) == num:
             continue

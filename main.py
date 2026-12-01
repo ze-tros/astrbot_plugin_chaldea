@@ -311,6 +311,7 @@ class ChaldeaPlugin(Star):
                 self._resources_dir,
                 self._plugin_root() / "render_cache",
                 int(self.config.get("render_timeout", 30000) or 30000),
+                endpoint=self.config.get("t2i_endpoint"),
             )
         return self._renderer
 
@@ -920,7 +921,7 @@ class ChaldeaPlugin(Star):
 
     @filter.command("fgo卡池统计")
     async def show_gacha_counts(self, event: AstrMessageEvent):
-        """Per-banner summon counters recorded by the game."""
+        """Per-banner summon counters recorded by the game, with the ★5 servants each banner gave."""
         account, error = await self._resolve_account(event)
         if account is None:
             yield event.plain_result(error)
@@ -930,9 +931,12 @@ class ChaldeaPlugin(Star):
             yield event.plain_result(self._no_snapshot_text(account))
             return
         game_data = await self._game_data()
+        records, _data = await self._load_records(event, account)
         tokens = self._args(event)
         page = next((int(token) for token in tokens if token.isdigit()), 1)
-        ctx = build_gacha_counts_context(snapshot, game_data, page=page, most="最多" in tokens)
+        ctx = build_gacha_counts_context(
+            snapshot, game_data, page=page, most="最多" in tokens, records=analyze(records, game_data)["records"]
+        )
         yield await self._reply_card(
             event, "gacha-counts/gacha-counts.html", ctx, gacha_counts_text
         )
@@ -1028,7 +1032,11 @@ class ChaldeaPlugin(Star):
 
     @filter.command("fgo抽卡", alias={"fgo抽卡分析", "fgo统计"})
     async def show_analysis(self, event: AstrMessageEvent):
-        """Gacha analysis: totals, per-banner stats, 5★ history and 确定召唤 progress."""
+        """Gacha analysis: whole-account totals, per-banner stats, 5★ history and 确定召唤 progress.
+
+        With synced account data the summons older than the in-game history are counted too,
+        and each banner's 确定召唤 count is the game's own.
+        """
         account, error = await self._resolve_account(event)
         if account is None:
             yield event.plain_result(error)
@@ -1044,12 +1052,13 @@ class ChaldeaPlugin(Star):
             await self._card_account(event, account),
             game_data,
             game_pulls=await self._game_pulls(event, account, target_id),
+            snapshot=await self.snapshot_store.get(event.get_sender_id(), account["key"]),
         )
         yield await self._reply_card(event, "gacha/analysis.html", ctx, analysis_text)
 
     @filter.command("fgo保底", alias={"fgo确定召唤"})
     async def show_pity(self, event: AstrMessageEvent):
-        """确定召唤 (330) progress of the target banner."""
+        """确定召唤 (330) progress of the target banner, as the game itself counts it."""
         account, error = await self._resolve_account(event)
         if account is None:
             yield event.plain_result(error)
@@ -1058,10 +1067,14 @@ class ChaldeaPlugin(Star):
         if analyzed is None:
             yield event.plain_result(NO_RECORDS_TEXT)
             return
-        result, _game_data = analyzed
+        result, game_data = analyzed
         target_id = int(((result.get("target") or {}).get("banner_id")) or 0)
         ctx = build_pity_context(
-            result, await self._card_account(event, account), game_pulls=await self._game_pulls(event, account, target_id)
+            result,
+            await self._card_account(event, account),
+            game_pulls=await self._game_pulls(event, account, target_id),
+            snapshot=await self.snapshot_store.get(event.get_sender_id(), account["key"]),
+            game_data=game_data,
         )
         yield await self._reply_card(event, "gacha/pity.html", ctx, pity_text)
 
@@ -1077,7 +1090,7 @@ class ChaldeaPlugin(Star):
         if not query:
             current = game_data.banner_by_id(int(account.get("target_banner") or 0))
             yield event.plain_result(
-                "当前目标卡池：" + (f"{current.gacha_id} {current.name}" if current else "未指定（自动取最近的卡池）")
+                "当前目标卡池：" + (f"{current.gacha_id} {current.display_name}" if current else "未指定（自动取最近的卡池）")
                 + "\n设置：`fgo目标 卡池ID或名称` · 取消：`fgo目标 清除`"
             )
             return
@@ -1091,17 +1104,22 @@ class ChaldeaPlugin(Star):
             yield event.plain_result("没有找到这个卡池。可用 `fgo卡池` 查看当前卡池，或直接输入卡池 ID（如 5003754）。")
             return
         await self.store.update_account(event.get_sender_id(), account["key"], target_banner=banner.gacha_id)
-        yield event.plain_result(f"目标卡池已设为：{banner.gacha_id} {banner.name}")
+        yield event.plain_result(f"目标卡池已设为：{banner.gacha_id} {banner.display_name}")
 
     @filter.command("fgo记录", alias={"fgo抽卡记录", "fgo记录列表"})
     async def show_records(self, event: AstrMessageEvent):
-        """Paginated pull-by-pull list, newest first; optional ``N星`` filter."""
+        """Paginated pull-by-pull list, newest first; optional ``N星`` filter.
+
+        With synced account data the ★5 and ★4 servants obtained before the in-game history
+        join the list at the date of their first card.
+        """
         account, error = await self._resolve_account(event)
         if account is None:
             yield event.plain_result(error)
             return
         records, game_data = await self._load_records(event, account)
-        if not records:
+        snapshot = await self.snapshot_store.get(event.get_sender_id(), account["key"])
+        if not records and not snapshot:
             yield event.plain_result(NO_RECORDS_TEXT)
             return
         page, rarity = 1, None
@@ -1115,7 +1133,9 @@ class ChaldeaPlugin(Star):
                 elif token.endswith("星") and token[:-1].isdigit():
                     rarity = int(token[:-1])
         result = analyze(records, game_data)
-        ctx = build_record_context(result, await self._card_account(event, account), game_data, page=page, rarity=rarity)
+        ctx = build_record_context(
+            result, await self._card_account(event, account), game_data, page=page, rarity=rarity, snapshot=snapshot
+        )
         yield await self._reply_card(
             event, "gacha/records.html", ctx, record_text, viewport_width=760
         )
@@ -1156,19 +1176,23 @@ class ChaldeaPlugin(Star):
 
     @filter.command("fgo走势", alias={"fgo出率走势", "fgo出率曲线", "fgo曲线"})
     async def show_trend(self, event: AstrMessageEvent):
-        """Cumulative 5★ servant rate over the recorded summons, against the expected 1%."""
+        """Cumulative 5★ servant rate over the account's summons, against the expected 1%.
+
+        The game's counters and servant cards draw the summons older than the in-game history,
+        so the curve covers the whole account even before any history was fetched.
+        """
         account, error = await self._resolve_account(event)
         if account is None:
             yield event.plain_result(error)
             return
         records, game_data = await self._load_records(event, account)
-        if not records:
-            yield event.plain_result(NO_RECORDS_TEXT)
-            return
-        result = analyze(records, game_data)
         snapshot = await self.snapshot_store.get(event.get_sender_id(), account["key"])
         # `fgo走势 本地` leaves the earlier account history out and shows the records alone
         include_history = "本地" not in self._args(event)
+        if not records and (not snapshot or not include_history):
+            yield event.plain_result(NO_RECORDS_TEXT)
+            return
+        result = analyze(records, game_data)
         ctx = build_trend_context(
             result,
             await self._card_account(event, account),

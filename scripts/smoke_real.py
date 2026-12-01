@@ -148,7 +148,7 @@ async def _run(scratch: Path) -> int:
         "metadata.yaml",
         metadata is not None
         and metadata.name == "astrbot_plugin_chaldea"
-        and str(metadata.version) == "0.4.1"
+        and str(metadata.version) == "0.6.2"
         and metadata.display_name == "FGO 迦勒底档案室",
         f"{getattr(metadata, 'name', None)} v{getattr(metadata, 'version', None)} astrbot_version={getattr(metadata, 'astrbot_version', None)}",
     )
@@ -398,11 +398,16 @@ async def _run(scratch: Path) -> int:
         counts_text.replace("\n", " | ")[:130],
     )
     most_text = plugin_main.gacha_counts_text(plugin_main.build_gacha_counts_context(snapshot, game_data, most=True))
-    most_rows = [line.strip() for line in most_text.splitlines()[3:5]]
+    most_rows = [line.strip() for line in most_text.splitlines()[4:6]]  # line 3 is the ★5 chip
     check(
         "fgo卡池统计 最多 keeps the friend-point counter at the end",
         most_rows[0].startswith("10 抽") and "777 抽" in most_rows[1] and "[友情点]" in most_rows[1],
         " | ".join(most_rows)[:110],
+    )
+    check(
+        "fgo卡池统计 counts the ★5 the 图鉴 says were summoned; ones no banner claims are said so",
+        "五星从者 1 张 · UP 0 / 歪 0 · 未归属 1" in counts_text,
+        counts_text.splitlines()[3] if len(counts_text.splitlines()) > 3 else counts_text[:80],
     )
 
     text, _, count = await say("fgo账号")
@@ -446,44 +451,68 @@ async def _run(scratch: Path) -> int:
     await card("fgo五星", "五星从者")
     five_out = plugin_main.five_text(plugin_main.build_five_context({"records": []}, account, game_data, snapshot=snapshot))
     check(
-        "fgo五星 takes held / ever-obtained from the game's 图鉴",
-        "按游戏图鉴统计 · 共 1 位" in five_out and "阿尔托莉雅·卡斯特〔Caster〕 宝具1（持有 1 张） 累计获得 3 张" in five_out,
+        "fgo五星 takes held / ever-obtained from the game's 图鉴 and splits off the summoned copies",
+        "按游戏图鉴统计 · 共 1 位" in five_out
+        and "阿尔托莉雅·卡斯特〔Caster〕 宝具1（持有 1 张） 累计获得 3 张（召唤获得 1 张）" in five_out,
         five_out.replace("\n", " | ")[:150],
     )
     _text, _, alias_count = await say("fgo召唤统计 4星")
     check("fgo召唤统计 alias and the 4星 filter are bound", alias_count == 1, f"{alias_count} handler(s)")
     await card("fgo走势", "五星出率走势")
     await card("fgo出率曲线", "五星出率走势")  # alias
-    # earlier banners join the curve: one point each, estimated at the overall earlier rate
+    # the banner's counter says 330 more summons happened before the recorded ones, and its
+    # pickup ★5 counter that 2 more copies of 阿尔托莉雅·卡斯特 came out of them (the records
+    # already show 2, so the 图鉴 counts 4 summoned in all)
     stored_records = (await plugin.gacha_store.get("10001", account["key"]))["records"]
     trend_result = plugin_main.analyze(stored_records, game_data)
-    earlier = {**snapshot, "gacha_counts": [dict(entry) for entry in snapshot["gacha_counts"]]}
-    next(entry for entry in earlier["gacha_counts"] if entry["gacha_id"] == 5003754)["num"] += 330  # 330 pulls there before the recorded ones
+    earlier = {
+        **snapshot,
+        "collection": [{**row, "get_num": 4} for row in snapshot["collection"]],
+        "gacha_counts": [dict(entry) for entry in snapshot["gacha_counts"]],
+    }
+    banner_counter = next(entry for entry in earlier["gacha_counts"] if entry["gacha_id"] == 5003754)
+    banner_counter.update(num=banner_counter["num"] + 330, pickup_get=4, pickup_lose=5)
     trend = plugin_main.build_trend_context(trend_result, account, game_data, snapshot=earlier)
     local = plugin_main.build_trend_context(trend_result, account, game_data, snapshot=earlier, include_history=False)
     covered = sum(1 for record in stored_records if int(record.get("banner_id") or 0) == 5003754)
     earlier_pulls = 10 + 330 - covered  # the banner's counter minus the pulls the records already hold
+    recorded_five = trend_result["five_servants"]
+    whole_pulls = earlier_pulls + len(stored_records)
+    whole_five = recorded_five + 2
     check(
-        "fgo走势: each earlier banner is one point, then the recorded pulls",
+        "fgo走势: each earlier banner is one point at its real rate, then the recorded pulls",
         trend["lead"] is not None
-        and trend["lead"]["banners"] == 1
-        and trend["lead"]["pulls"] == earlier_pulls
+        and (trend["lead"]["banners"], trend["lead"]["pulls"], trend["lead"]["five"], trend["lead"]["unattributed"]) == (1, earlier_pulls, 2, 0)
         and trend["chartSvg"].count('class="lead-mark"') == 1
         and 'class="lead"' in trend["chartSvg"]
         and 'class="split"' in trend["chartSvg"]
         and earlier_pulls > 0
-        and trend["stats"][1]["value"] == f"{earlier_pulls + len(stored_records)}抽"
+        and trend["stats"][0]["value"] == f"{whole_five / whole_pulls * 100:.3f}%"
+        and trend["stats"][1]["value"] == f"{whole_pulls}抽"
         and trend["recentFives"][0]["pull"] == earlier_pulls + trend_result["five_history"][0]["pull"]
         and local["lead"] is None
         and 'class="lead"' not in local["chartSvg"]
         and local["stats"][1]["value"] == f"{len(stored_records)}抽",
-        f"lead={trend['lead'] and (trend['lead']['banners'], trend['lead']['pulls'])} · {trend['stats'][1]['value']} vs {local['stats'][1]['value']}",
+        f"lead={trend['lead'] and (trend['lead']['banners'], trend['lead']['pulls'], trend['lead']['five'])} · {trend['stats'][0]['value']}",
     )
     trend_text_out = plugin_main.trend_text(trend)
     check(
-        "fgo走势 text fallback explains the estimate",
-        f"更早的卡池：1 个，共 {earlier_pulls} 抽" in trend_text_out and "是估算" in trend_text_out and "出率为估算" in trend_text_out,
-        trend_text_out.replace("\n", " | ")[-160:],
+        "fgo走势 text fallback names the source and no longer calls the stretch an estimate",
+        f"更早的卡池：1 个，共 {earlier_pulls} 抽，五星从者 2 个" in trend_text_out
+        and "按游戏计数" in trend_text_out
+        and "估算" not in trend_text_out,
+        trend_text_out.replace("\n", " | ")[:150],
+    )
+    analysis = plugin_main.build_analysis_context(trend_result, account, game_data, snapshot=earlier)
+    restored = plugin_main.build_record_context(trend_result, account, game_data, rarity=5, snapshot=earlier)
+    five_star_rows = sum(1 for record in stored_records if int(record.get("rarity") or 0) == 5)  # ★5 craft essences included
+    check(
+        "fgo抽卡 and fgo记录 count the summons older than the history",
+        analysis["stats"][0] == {"label": "总抽数", "value": str(whole_pulls), "sub": f"本地记录 {len(stored_records)} · 更早 {earlier_pulls}"}
+        and analysis["stats"][1]["value"] == str(whole_five)
+        and (restored["total"], restored["restored"]) == (five_star_rows + 2, 2)
+        and all(row["source"] == "卡池计数" and row["time"] == "时间未记录" for row in restored["rows"] if row["source"]),
+        f"{analysis['stats'][0]} · records={restored['total']}/{restored['restored']}",
     )
     _text, _, local_count = await say("fgo走势 本地")
     check("fgo走势 本地 is bound", local_count == 1, f"{local_count} handler(s)")

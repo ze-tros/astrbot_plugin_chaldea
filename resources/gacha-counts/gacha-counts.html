@@ -21,6 +21,7 @@
 
     <div class="chips">
       {% for item in summary %}<span class="chip">{{ item.label }} <b>{{ item.value }}</b></span>{% endfor %}
+      {% if fiveSummary %}<span class="chip">{{ fiveSummary.label }} <b>{{ fiveSummary.value }}</b></span>{% endif %}
     </div>
 
     {% if rows %}
@@ -36,7 +37,16 @@
             <span class="flag">{{ row.categoryLabel }}</span>
             {% endif %}
           </div>
-          <div class="row-sub">卡池 {{ row.gachaId }} · 记录于 {{ row.recordedAt }}</div>
+          <div class="row-sub">卡池 {{ row.gachaId }} · 记录于 {{ row.recordedAt }}{% if row.recorded %} · 召唤履历 {{ '{:,}'.format(row.recorded) }} 抽{% endif %}</div>
+          {% if row.five is not none %}
+          <div class="row-metrics">
+            <span>五星从者 <b>{{ row.five }}</b></span>
+            {% if row.upFive or row.offFive %}<span>UP <b>{{ row.upFive }}</b> / 歪 <b>{{ row.offFive }}</b></span>{% endif %}
+            {% if row.ceFive %}<span>五星礼装 {% if not row.ceExact %}≥{% endif %}<b>{{ row.ceFive }}</b></span>{% endif %}
+            {% if row.lastUpPull %}<span>最后一次 UP 第 <b>{{ row.lastUpPull }}</b> 抽{% if row.lastUpGuaranteed %}（确定召唤）{% endif %}</span>{% endif %}
+            {% if row.streak is not none %}<span>已垫 <b>{{ row.streak }}</b> 抽</span>{% endif %}
+          </div>
+          {% endif %}
         </div>
         <div class="row-featured">
           {% for item in row.featured %}

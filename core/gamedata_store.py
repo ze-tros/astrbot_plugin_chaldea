@@ -1,4 +1,8 @@
-"""Snapshot storage for Atlas Academy game data: bundled fallback, disk cache and refresh."""
+"""Snapshot storage for Atlas Academy game data: bundled fallback, disk cache and refresh.
+
+The banner supplement shipped beside the bundle (``gacha_extra_<REGION>.json``) is merged into
+every snapshot when it is indexed, so it survives the refresh that replaces the Atlas Academy data.
+"""
 
 from __future__ import annotations
 
@@ -12,7 +16,16 @@ from typing import Any
 import httpx
 from astrbot.api import logger
 
-from .gamedata import DEFAULT_REGION, DATASET_KEYS, GameData, build_snapshot, is_valid_snapshot
+from .gamedata import (
+    DEFAULT_REGION,
+    DATASET_KEYS,
+    GameData,
+    build_snapshot,
+    is_valid_snapshot,
+    merge_extra_banners,
+    parse_banner_fills,
+    parse_extra_banners,
+)
 
 ATLAS_EXPORT_BASE = "https://api.atlasacademy.io/export"
 DEFAULT_TTL = 24 * 3600
@@ -43,6 +56,21 @@ def read_snapshot(path: Path) -> dict[str, Any] | None:
     return data if is_valid_snapshot(data) else None
 
 
+def extra_banners_path(directory: Path, region: str) -> Path:
+    return Path(directory) / f"gacha_extra_{str(region).upper()}.json"
+
+
+def read_banner_supplement(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(extra banners, fills)`` of a supplement file; both empty when it is missing or malformed."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], []
+    if not isinstance(data, dict):
+        return [], []
+    return parse_extra_banners(data.get("gachas")), parse_banner_fills(data.get("filled"))
+
+
 def write_snapshot(path: Path, data: dict[str, Any]) -> None:
     """Atomically write a snapshot with ``0600`` permissions."""
     path = Path(path)
@@ -57,7 +85,10 @@ def write_snapshot(path: Path, data: dict[str, Any]) -> None:
 
 
 class GameDataStore:
-    """Load one region's snapshot from cache or bundle and refresh it from Atlas Academy."""
+    """Load one region's snapshot from cache or bundle and refresh it from Atlas Academy.
+
+    The banner supplement of the bundle directory is indexed together with every snapshot.
+    """
 
     def __init__(
         self,
@@ -74,6 +105,8 @@ class GameDataStore:
         self.base_url = base_url.rstrip("/")
         self._cache_path = snapshot_path(cache_dir, self.region)
         self._bundled_path = snapshot_path(bundled_dir, self.region)
+        self._extra_path = extra_banners_path(bundled_dir, self.region)
+        self._supplement: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
         self._client = client
         self._owns_client = client is None
         self._lock = asyncio.Lock()
@@ -143,9 +176,16 @@ class GameDataStore:
             source = cached
             if source is None:
                 source = await asyncio.to_thread(read_snapshot, self._bundled_path)
-            self._data = await asyncio.to_thread(GameData, source)
+            self._data = await asyncio.to_thread(self._build, source)
             self._from_bundle = cached is None
             return self._data
+
+    def _build(self, snapshot: dict[str, Any] | None) -> GameData:
+        """Index ``snapshot`` together with the banner supplement; the file itself stays untouched."""
+        if self._supplement is None:
+            self._supplement = read_banner_supplement(self._extra_path)
+        extra, fills = self._supplement
+        return GameData(merge_extra_banners(snapshot, extra, fills))
 
     async def _fetch_dataset(self, filename: str) -> Any:
         resp = await self._get_client().get(f"{self.base_url}/{self.region}/{filename}")
@@ -197,17 +237,19 @@ class GameDataStore:
                 await asyncio.to_thread(write_snapshot, self._cache_path, snapshot)
             except OSError as exc:
                 logger.warning("写入游戏数据缓存失败 (%s)，仅使用内存数据", exc)
-            data = await asyncio.to_thread(GameData, snapshot)
+            data = await asyncio.to_thread(self._build, snapshot)
             async with self._lock:
                 self._data = data
                 self._from_bundle = False
                 self._retry_after = 0.0
+            supplement = len(data.banners) - len(snapshot.get("gachas") or [])
             logger.info(
-                "Atlas Academy %s 游戏数据已刷新：从者 %d · 礼装 %d · 卡池 %d",
+                "Atlas Academy %s 游戏数据已刷新：从者 %d · 礼装 %d · 卡池 %d%s",
                 self.region,
                 len(data.servants),
                 len(data.equips),
                 len(data.banners),
+                f"（含早期卡池补充表 {supplement}）" if supplement > 0 else "",
             )
             return True
 

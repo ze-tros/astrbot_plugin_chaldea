@@ -44,11 +44,16 @@
         <div class="bar-inner {{ 'bar-inner-hot' if percent >= 60 }}" style="width: {{ percent }}%;"></div>
       </div>
       <p class="hint">
-        本卡池累计 {{ pulled }} 抽{% if gamePulls is not none %} · 游戏内统计 {{ gamePulls }} 抽{% endif %}
+        本卡池累计 {{ pulled }} 抽{% if gamePulls is not none and not fromGame %} · 游戏内统计 {{ gamePulls }} 抽{% endif %}
+        {%- if fromGame %} · 已召唤与已垫为游戏内计数{% endif %}
         {%- if not complete %} · 本地记录不全，进度可能偏小{% endif %}
         {%- if daily %} · 日替卡池每日 0:00 重新计数{% endif %}
       </p>
     </div>
+
+    {% if lastUpPull %}
+    <p class="hint">最后一次获得 UP：第 {{ lastUpPull }} 抽（{{ '确定召唤' if lastUpGuaranteed else '游戏内计数' }}）</p>
+    {% endif %}
 
     {% if resets %}
     <div class="resets">

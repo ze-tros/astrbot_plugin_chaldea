@@ -28,6 +28,10 @@
       {% endfor %}
     </div>
 
+    {% if historyNote %}
+    <p class="muted note">{{ historyNote }}</p>
+    {% endif %}
+
     <div class="two-col">
       <section class="section">
         <h2 class="section-title">确定召唤 · {{ target.bannerName or '未指定目标卡池' }}</h2>
@@ -51,10 +55,14 @@
           <span class="bar-text">本轮已召唤 {{ target.counter }} / {{ target.threshold }} 次 · 距确定召唤还差 {{ target.toPity }} 抽</span>
         </div>
         <p class="hint">
-          本卡池累计 {{ target.pulled }} 抽{% if target.gamePulls is not none %} · 游戏内统计 {{ target.gamePulls }} 抽{% endif %}
+          本卡池累计 {{ target.pulled }} 抽{% if target.gamePulls is not none and not target.fromGame %} · 游戏内统计 {{ target.gamePulls }} 抽{% endif %}
+          {%- if target.fromGame %} · 已召唤与已垫为游戏内计数{% endif %}
           {%- if not target.complete %} · 本地记录不全，进度可能偏小{% endif %}
           {%- if target.daily %} · 日替卡池每日 0:00 重新计数{% endif %}
         </p>
+        {% if target.lastUpPull %}
+        <p class="hint">最后一次获得 UP：第 {{ target.lastUpPull }} 抽（{{ '确定召唤' if target.lastUpGuaranteed else '游戏内计数' }}）</p>
+        {% endif %}
         {% if target.resets %}
         <div class="pity-resets">
           {% for reset in target.resets %}<span class="reset-chip">第 {{ reset.at }} 抽获得 {{ reset.name }}，重新计数</span>{% endfor %}
@@ -95,13 +103,14 @@
             <span class="muted banner-period">{{ row.period }}</span>
           </div>
           <div class="banner-metrics">
-            <span><b>{{ row.total }}</b> 抽</span>
-            <span>五星 <b>{{ row.five }}</b></span>
+            <span><b>{{ row.total }}</b> 抽{% if row.gamePulls is not none and row.gamePulls > row.total %}（游戏计数 <b>{{ row.gamePulls }}</b>）{% endif %}</span>
+            <span>五星 <b>{{ row.five }}</b>{% if row.earlierFive %}（更早 <b>{{ row.earlierFive }}</b>）{% endif %}</span>
             <span>UP <b>{{ row.upFive }}</b> / 歪 <b>{{ row.offFive }}</b></span>
             {% if row.fourUp %}<span>四星UP <b>{{ row.fourUp }}</b></span>{% endif %}
             <span>距上个五星 <b>{{ row.streak }}</b> 抽</span>
             {% if row.avg is not none %}<span>平均 <b>{{ row.avg }}</b> 抽出五星</span>{% endif %}
-            {% if row.hasPity %}<span>确定召唤还差 <b>{{ row.toPity }}</b> 抽</span>{% endif %}
+            {% if row.hasPity %}<span>确定召唤还差 <b>{{ row.toPity }}</b> 抽{% if row.pityFromGame %}（游戏内计数）{% endif %}</span>{% endif %}
+            {% if row.lastUpPull %}<span>最后一次 UP 第 <b>{{ row.lastUpPull }}</b> 抽{% if row.lastUpGuaranteed %}（确定召唤）{% endif %}</span>{% endif %}
           </div>
           {% if row.fiveRows %}
           <div class="five-chips">

@@ -13,15 +13,16 @@ from .account import (
     GACHA_PICKUP,
     GACHA_STORY,
     GACHA_UNKNOWN,
-    banner_category,
+    counter_category,
     current_ap,
     summarize_counts,
 )
 from .gamedata import GameData, GameItem
 from .analysis import paginate
+from .banner_history import banner_history
 from .fgo_cn import server_label
 
-PLUGIN_VERSION = "0.4.1"
+PLUGIN_VERSION = "0.6.2"
 COPYRIGHT_TEXT = "FGO 迦勒底档案室 · 数据来源 Atlas Academy · 仅供学习交流"
 
 SINGLE_PULL_COST = 3
@@ -667,17 +668,22 @@ def build_gacha_counts_context(
     page: int = 1,
     page_size: int = GACHA_COUNT_PAGE_SIZE,
     most: bool = False,
+    records: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Every banner the account ever summoned on, with the game's own pull counter (``userGacha``).
+    """Every banner the account ever summoned on, with the game's own records of it (``userGacha``).
 
     Totals leave out friend-point and newbie summons, the same way other community tools
-    count. The counter's meaning was never documented by the game, so the card says so.
+    count. With ``records`` (the analyzed local summons) :func:`core.banner_history.banner_history`
+    adds what came out of each banner: its ★5 servants, placed by the banner's pickup
+    counter and the servant cards, the pull of its last pickup ★5 and the summons since.
     """
+    history = banner_history(records or [], snapshot, game_data)
+    restored = {row["gacha_id"]: row for row in history["banners"]} if history else {}
     rows: list[dict[str, Any]] = []
     for entry in snapshot.get("gacha_counts") or []:
         gacha_id = int(entry.get("gacha_id") or 0)
         banner = game_data.banner_by_id(gacha_id)
-        category = entry.get("category") or banner_category(banner, gacha_id)
+        category = counter_category(entry, banner)
         featured = []
         for svt_id in (banner.featured_svt_ids if banner else [])[:4]:
             item = game_data.get_servant(svt_id)
@@ -686,10 +692,11 @@ def build_gacha_counts_context(
         featured.sort(key=lambda row: -row["rarity"])
         # the banner's own open date when known, otherwise the date the game created the record
         stamp = banner.opened_at if banner is not None and banner.opened_at > 0 else int(entry.get("created_at") or 0)
+        game = restored.get(gacha_id)
         rows.append(
             {
                 "gachaId": gacha_id,
-                "name": banner.name if banner else f"卡池 {gacha_id}",
+                "name": banner.display_name if banner else f"卡池 {gacha_id}",
                 "num": int(entry.get("num") or 0),
                 "recordedAt": fmt_ts(entry.get("created_at"), "%Y-%m-%d"),
                 "featured": featured[:3],
@@ -698,6 +705,16 @@ def build_gacha_counts_context(
                 "categoryLabel": GACHA_CATEGORY_LABELS[category],
                 "friend": category == GACHA_FRIEND,
                 "order": (stamp, gacha_id),
+                # what the game says came out of the banner, before and on record alike
+                "five": game["five_total"] if game else None,
+                "upFive": game["up_total"] if game else 0,
+                "offFive": game["off_total"] if game else 0,
+                "ceFive": game["ce_five"] if game else None,
+                "ceExact": bool(game and game["ce_exact"]),
+                "lastUpPull": game["last_up_pull"] if game else None,
+                "lastUpGuaranteed": bool(game and game["guaranteed"]),
+                "streak": game["streak"] if game else None,
+                "recorded": game["recorded"] if game else 0,
             }
         )
     if most:
@@ -721,13 +738,25 @@ def build_gacha_counts_context(
     if unknown:
         summary.append({"label": "未知卡池", "value": f"{unknown} 个 · {fmt_num(total(GACHA_UNKNOWN))} 抽"})
     summary.append({"label": "友情点", "value": f"{fmt_num(total(GACHA_FRIEND))} 抽 · 不计入合计"})
+    five_summary: dict[str, str] | None = None
+    if history is not None and any(row["five"] is not None for row in regular):
+        up = sum(row["upFive"] for row in regular)
+        off = sum(row["offFive"] for row in regular)
+        # copies that belong to no banner count all the same, so that the total falls short of nothing
+        loose = history["unattributed"]
+        five_total = sum(row["five"] or 0 for row in regular) + loose
+        five_summary = {
+            "label": "五星从者",
+            "value": f"{fmt_num(five_total)} 张 · UP {fmt_num(up)} / 歪 {fmt_num(off)}" + (f" · 未归属 {fmt_num(loose)}" if loose else ""),
+        }
     return {
         "title": "卡池召唤统计",
-        "subtitle": "游戏记录的历年每个卡池的召唤次数（toplogin 的 userGacha 表）",
-        "note": "该计数未经官方说明确认，仅供参考；以游戏内召唤履历为准。",
+        "subtitle": "游戏记录的历年每个卡池的召唤次数（toplogin 的 userGacha 表）与五星从者",
+        "note": "召唤次数与召唤履历逐抽一致；五星从者来自各卡池的 UP 计数和从者卡片。标 ≥ 的数字只统计仍持有的卡片，是下限。",
         "totalPulls": sum(row["num"] for row in regular),
         "bannerCount": len(regular),
         "summary": summary,
+        "fiveSummary": five_summary,
         "sortedByMost": bool(most),
         "page": current,
         "pages": pages,
@@ -744,11 +773,24 @@ def gacha_counts_text(ctx: dict[str, Any]) -> str:
     ]
     lines.append("（" + ctx["subtitle"] + "；" + ctx["note"] + "）")
     lines.append(" · ".join(f"{item['label']} {item['value']}" for item in ctx["summary"]))
+    if ctx.get("fiveSummary"):
+        lines.append(f"{ctx['fiveSummary']['label']} {ctx['fiveSummary']['value']}")
     for row in ctx["rows"]:
         names = " / ".join(entry["name"] for entry in row["featured"])
         tagged = row["friend"] or row["category"] in (GACHA_LUCKY_BAG, GACHA_UNKNOWN)
         tag = f"[{row['categoryLabel']}] " if tagged else ""
-        lines.append(f"  {row['num']:>4} 抽 · {tag}{row['name']}" + (f"（{names}）" if names else ""))
+        found = ""
+        if row.get("five") is not None:
+            found = f" · 五星从者 {row['five']}"
+            if row["upFive"] or row["offFive"]:
+                found += f"（UP {row['upFive']} / 歪 {row['offFive']}）"
+            if row["ceFive"]:
+                found += f" · 五星礼装 {'=' if row['ceExact'] else '≥'}{row['ceFive']}"
+            if row["lastUpPull"]:
+                found += f" · 最后一次 UP 第 {row['lastUpPull']} 抽" + ("（确定召唤）" if row.get("lastUpGuaranteed") else "")
+            if row["streak"] is not None:
+                found += f" · 已垫 {row['streak']} 抽"
+        lines.append(f"  {row['num']:>4} 抽 · {tag}{row['name']}" + (f"（{names}）" if names else "") + found)
     if ctx["nextTip"]:
         lines.append(f"下一页：{ctx['nextTip']}")
     return "\n".join(lines)

@@ -3,6 +3,14 @@
   width: 760px;
 }
 
+.note {
+  position: relative;
+  z-index: 1;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .list {
   position: relative;
   z-index: 1;

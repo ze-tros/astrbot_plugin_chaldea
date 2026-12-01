@@ -57,7 +57,7 @@ from astrbot_plugin_chaldea.core.store import Store  # noqa: E402
 from astrbot.api.message_components import File  # noqa: E402
 from tests.fixtures import CASTORIA_BANNER, FILLER_CE, GSSR_BANNER, HAKUNO_BANNER, make_snapshot  # noqa: E402
 from tests.test_account import USER_ID, toplogin_payload  # noqa: E402
-from tests.test_collection import history_payload  # noqa: E402
+from tests.test_collection import history_payload, restored_payload  # noqa: E402
 
 
 class FakeContext:
@@ -548,6 +548,26 @@ class RecordHandlerTests(HandlerTestCase):
             text = _texts(await self._run(plugin, FakeEvent(message_str="fgo资源"), "resources"))
             self.assertIn("旧档案 还没有资源数据。当前账号还没有扫码登录。发送 `fgo登录`", text)
 
+    async def test_local_trend_without_records_and_target_display_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin, templates = self._make_plugin(tmpdir)
+            self._fake_game(plugin, history={})
+            await _scan_login(plugin)
+            # snapshot exists, but no local records: `fgo走势 本地` should say no records rather than draw 0 pulls
+            text = _texts(await self._run(plugin, FakeEvent(message_str="fgo走势 本地"), "show_trend"))
+            self.assertIn("还没有抽卡记录", text)
+            self.assertEqual(templates, [])
+
+            # `fgo目标` without args shows display_name when a supplement title exists
+            raw = make_snapshot()
+            for entry in raw["gachas"]:
+                if entry["id"] == HAKUNO_BANNER:
+                    entry["title"] = "限时 岸波白野推荐召唤"
+            plugin._game_data_cache = GameData(raw)
+            await plugin.store.update_account("10001", "cn:a1", target_banner=HAKUNO_BANNER)
+            target_text = _texts(await self._run(plugin, FakeEvent(message_str="fgo目标"), "set_target"))
+            self.assertIn("限时 岸波白野推荐召唤", target_text)
+
     async def test_card_order_inside_a_multi_decides_the_gaps(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             plugin, _ = self._make_plugin(tmpdir)
@@ -1024,12 +1044,63 @@ class LoginHandlerTests(HandlerTestCase):
 class WholeHistoryCardsTests(HandlerTestCase):
     """Cards built from what the game keeps for the whole account history (图鉴 + banner counters)."""
 
-    async def _bound_with_history(self, plugin: ChaldeaPlugin) -> dict[str, Any]:
+    async def _bound_with_history(self, plugin: ChaldeaPlugin, payload: dict | None = None, now: int = 0) -> dict[str, Any]:
         await self._add_account(plugin)
         account = (await plugin.store.get_user("10001"))["accounts"][0]
-        snapshot = parse_toplogin(history_payload(), await plugin._game_data())
+        snapshot = parse_toplogin(payload or history_payload(), await plugin._game_data(), now=now)
         await plugin.snapshot_store.put("10001", account["key"], snapshot)
         return account
+
+    async def test_cards_work_before_any_history_was_fetched(self) -> None:
+        # a fresh sync: the game's counters and servant cards alone draw the curve and the list
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin, templates = self._make_plugin(tmpdir)
+            await self._bound_with_history(plugin, restored_payload(), now=1_900_000)
+            results = await self._run(plugin, FakeEvent(message_str="fgo走势"), "show_trend")
+            self.assertEqual(templates, ["gacha/trend.html"])
+            ctx = plugin.card_contexts[-1]
+            # with nothing on record all 356 summons are earlier ones, 7 ★5 servants among them
+            self.assertEqual((ctx["lead"]["banners"], ctx["lead"]["pulls"], ctx["lead"]["five"], ctx["lead"]["unattributed"], ctx["localPulls"]), (4, 356, 7, 2, 0))
+            self.assertEqual(
+                {stat["label"]: stat["value"] for stat in ctx["stats"]},
+                {"累计五星从者出率": "1.966%", "累计抽数": "356抽", "累计五星从者": "7骑"},
+            )
+            self.assertIn("按游戏计数", _texts(results))
+
+            await self._run(plugin, FakeEvent(message_str="fgo记录 5星"), "show_records")
+            self.assertEqual(templates[-1], "gacha/records.html")
+            self.assertEqual((plugin.card_contexts[-1]["total"], plugin.card_contexts[-1]["restored"]), (7, 7))
+            text = _texts(await self._run(plugin, FakeEvent(message_str="fgo记录"), "show_records"))
+            self.assertIn("其中 8 条是召唤履历保留期之前获得的四星以上从者", text)
+            self.assertEqual((plugin.card_contexts[-1]["total"], plugin.card_contexts[-1]["restored"]), (8, 8))
+
+    async def test_analysis_pity_and_counts_read_the_game_counters(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin, templates = self._make_plugin(tmpdir)
+            # account data fetched after the recorded pulls, with counters and card dates
+            await self._bound_with_history(plugin, restored_payload(), now=1_900_000_000)
+            await self._import_text(plugin, "2026-11-24 21:30 @5001\n★5 阿尔托莉雅·卡斯特\n★3 龙脉 x9")
+            await self._run(plugin, FakeEvent(message_str="fgo抽卡"), "show_analysis")
+            self.assertEqual(templates[-1], "gacha/analysis.html")
+            stats = {stat["label"]: stat for stat in plugin.card_contexts[-1]["stats"]}
+            self.assertEqual((stats["总抽数"]["value"], stats["总抽数"]["sub"]), ("356", "本地记录 10 · 更早 346"))
+            self.assertEqual(stats["五星从者"]["value"], "7")
+            self.assertEqual((stats["本池已垫"]["value"], stats["本池已垫"]["sub"]), ("7抽", "最近抽取的卡池 · 游戏内计数"))
+            target = plugin.card_contexts[-1]["target"]
+            self.assertEqual((target["fromGame"], target["counter"], target["pulled"], target["lastUpPull"]), (True, 7, 330, 323))
+
+            await self._run(plugin, FakeEvent(message_str="fgo保底"), "show_pity")
+            self.assertEqual(templates[-1], "gacha/pity.html")
+            ctx = plugin.card_contexts[-1]
+            self.assertEqual((ctx["counter"], ctx["toPity"], ctx["lastUpPull"], ctx["fromGame"]), (7, 323, 323, True))
+            self.assertIn("最后一次获得 UP：第 323 抽（游戏内计数）", PLUGIN_MOD.pity_text(ctx))
+
+            await self._run(plugin, FakeEvent(message_str="fgo卡池统计"), "show_gacha_counts")
+            ctx = plugin.card_contexts[-1]
+            self.assertEqual(ctx["fiveSummary"], {"label": "五星从者", "value": "7 张 · UP 4 / 歪 1 · 未归属 2"})
+            caster = next(row for row in ctx["rows"] if row["gachaId"] == CASTORIA_BANNER)
+            # 10 on record and 330 in all; 1 ★5 on record, 2 by card time, 1 by the pickup counter
+            self.assertEqual((caster["recorded"], caster["five"], caster["upFive"], caster["lastUpPull"], caster["streak"]), (10, 4, 3, 323, 7))
 
     async def test_five_star_card_reads_the_collection_without_local_records(self) -> None:
         self.assertEqual(ChaldeaPlugin.show_five._command_name, "fgo五星")
@@ -1199,6 +1270,54 @@ class GameDataStoreTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse((root / "cache" / "gamedata_CN.json").exists())
             finally:
                 await store.close()
+
+    async def test_supplement_banners_are_indexed_but_never_downloaded_or_cached(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            from tests.fixtures import HAKUNO_BANNER, raw_banners, raw_command_codes, raw_equips, raw_servants
+            from tests.test_gacha_extra import OLD_BANNER
+
+            # Atlas Academy downloads the 岸波白野 banner without a pickup list; the supplement fills it in
+            payloads = {
+                "basic_servant.json": raw_servants(),
+                "basic_equip.json": raw_equips(),
+                "basic_command_code.json": raw_command_codes(),
+                "nice_item.json": [],
+                "nice_gacha.json": [dict(banner, featuredSvtIds=[]) if banner["id"] == HAKUNO_BANNER else banner for banner in raw_banners()],
+            }
+            calls: list[str] = []
+
+            def handler(request: httpx.Request) -> httpx.Response:
+                calls.append(request.url.path)
+                return httpx.Response(200, json=payloads[request.url.path.rsplit("/", 1)[-1]])
+
+            client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            write_json_private(root / "bundle" / "gamedata_CN.json", {"version": 1, "region": "CN", "updated_at": 1, "servants": [], "equips": [], "command_codes": [], "items": [], "gachas": []})
+            try:
+                store = GameDataStore(root / "cache", root / "bundle", client=client)
+                await store.load()
+                self.assertIsNone(store.current.banner_by_id(OLD_BANNER["id"]), "no supplement file: nothing is added")
+                self.assertTrue(await store.refresh())
+                # a plugin update ships the supplement beside the bundle while the cache on disk is older
+                fill = {"id": HAKUNO_BANNER, "feat": [2300700], "title": "限时 岸波白野推荐召唤", "src": "mooncell"}
+                write_json_private(root / "bundle" / "gacha_extra_CN.json", {"version": 2, "region": "CN", "sources": [], "gachas": [OLD_BANNER, "junk"], "filled": [fill, "junk"]})
+                store = GameDataStore(root / "cache", root / "bundle", client=client)
+                loaded = await store.load()
+                self.assertEqual(len(calls), 5, "loading from the cache downloads nothing")
+                banner = loaded.banner_by_id(OLD_BANNER["id"])
+                self.assertEqual((banner.name, banner.source), (OLD_BANNER["name"], OLD_BANNER["src"]))
+                hakuno = loaded.banner_by_id(HAKUNO_BANNER)
+                self.assertEqual((hakuno.featured_svt_ids, hakuno.display_name, hakuno.source), ((2300700,), "限时 岸波白野推荐召唤", "atlas"))
+                self.assertTrue(await store.refresh())
+                self.assertEqual(len(calls), 10, "the supplement is fetched from nowhere")
+                self.assertEqual(store.current.banner_by_id(OLD_BANNER["id"]).name, OLD_BANNER["name"])
+                self.assertEqual(store.current.banner_by_id(HAKUNO_BANNER).display_name, "限时 岸波白野推荐召唤")
+                cached = json.loads((root / "cache" / "gamedata_CN.json").read_text(encoding="utf-8"))
+                self.assertNotIn(OLD_BANNER["id"], [entry["id"] for entry in cached["gachas"]], "the cache stays a pure Atlas Academy snapshot")
+                self.assertEqual(next(entry for entry in cached["gachas"] if entry["id"] == HAKUNO_BANNER)["feat"], [], "nor does the cache learn of the fill")
+            finally:
+                await store.close()
+                await client.aclose()
 
     async def test_missing_storage_files_are_silent_and_created_private(self) -> None:
         import astrbot_plugin_chaldea.core.gacha_store as store_module

@@ -97,6 +97,15 @@ GACHA_TYPE_LABELS: dict[str, str] = {
     "friendPoint": "友情点召唤",
 }
 
+BANNER_SOURCE_ATLAS = "atlas"
+"""``Banner.source`` of the banners that came from the Atlas Academy snapshot."""
+EXTRA_GACHA_TYPES = ("stone", "chargeStone")
+"""Gacha types a supplement banner may have; the friend-point banners are Atlas Academy's alone."""
+FILL_KEYS = ("feat", "title", "pickup")
+"""What a supplement entry may change on a banner Atlas Academy has."""
+EXTRA_VERSION = 2
+"""Layout version of the banner supplement ``gacha_extra_<REGION>.json``."""
+
 _OBTAINABLE_SERVANT_TYPES = ("normal", "heroine")
 
 
@@ -126,7 +135,7 @@ class GameItem:
 
 @dataclass(frozen=True)
 class Banner:
-    """A gacha banner entry from ``nice_gacha``."""
+    """A gacha banner entry from ``nice_gacha``, or from the supplement beside the snapshot."""
 
     gacha_id: int
     name: str
@@ -134,10 +143,28 @@ class Banner:
     opened_at: int
     closed_at: int
     featured_svt_ids: tuple[int, ...] = ()
+    source: str = BANNER_SOURCE_ATLAS
+    title: str = ""
+    """Mooncell's title, for a banner that Atlas Academy names by an internal label."""
+    pickup_banner: bool = False
+    """Recorded by the supplement for a pickup banner whose pickup list is not kept anywhere."""
 
     @property
     def type_label(self) -> str:
         return GACHA_TYPE_LABELS.get(self.gacha_type, self.gacha_type)
+
+    @property
+    def display_name(self) -> str:
+        return self.title or self.name
+
+    @property
+    def is_pickup(self) -> bool:
+        """Whether servants were on rate-up here; the story pool has none.
+
+        Known from the pickup list, from what the supplement recorded, or from the game's own
+        wording: a banner it calls ``推荐召唤`` is a pickup banner even without a list.
+        """
+        return bool(self.featured_svt_ids) or self.pickup_banner or "推荐召唤" in self.name
 
     def is_open_at(self, ts: int) -> bool:
         return self.opened_at <= int(ts) < self.closed_at
@@ -349,6 +376,96 @@ def is_valid_snapshot(data: Any) -> bool:
     return all(isinstance(data.get(key), list) for key in DATASET_KEYS)
 
 
+def parse_extra_banners(raw: Any) -> list[dict[str, Any]]:
+    """Well-formed banners of a supplement file, in the snapshot's banner schema.
+
+    Each entry carries an id Atlas Academy lacks, so a malformed one is dropped rather than
+    guessed at; of duplicates the first one wins.
+    """
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        gacha_id = int_of(item.get("id"))
+        opened, closed = int_of(item.get("open")), int_of(item.get("close"))
+        gacha_type = _text(item.get("type"))
+        if not gacha_id or gacha_id in seen or opened <= 0 or closed <= opened:
+            continue
+        if gacha_type not in EXTRA_GACHA_TYPES:
+            continue
+        seen.add(gacha_id)
+        out.append(
+            {
+                "id": gacha_id,
+                "name": _text(item.get("name")),
+                "type": gacha_type,
+                "open": opened,
+                "close": closed,
+                "feat": [int_of(x) for x in (item.get("feat") or []) if int_of(x)],
+                "src": _text(item.get("src")) or "extra",
+            }
+        )
+    return out
+
+
+def parse_banner_fills(raw: Any) -> list[dict[str, Any]]:
+    """Well-formed entries of a supplement's ``filled`` list: what to add to a banner Atlas Academy has.
+
+    Each names its banner by ``id`` and carries a pickup list, a title, or the fact that it is a
+    pickup banner; of duplicates the first one wins.
+    """
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        gacha_id = int_of(item.get("id"))
+        featured = [int_of(x) for x in (item.get("feat") or []) if int_of(x)]
+        title = _text(item.get("title"))
+        pickup = bool(item.get("pickup"))
+        if not gacha_id or gacha_id in seen or not (featured or title or pickup):
+            continue
+        seen.add(gacha_id)
+        fill: dict[str, Any] = {"id": gacha_id}
+        if featured:
+            fill["feat"] = featured
+        if title:
+            fill["title"] = title
+        if pickup:
+            fill["pickup"] = True
+        out.append(fill)
+    return out
+
+
+def merge_extra_banners(
+    snapshot: dict[str, Any] | None,
+    extra: list[dict[str, Any]],
+    fills: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """A copy of ``snapshot`` with the banner supplement applied.
+
+    ``extra`` adds the banners Atlas Academy lacks. ``fills`` complete the ones it has, but
+    only those without a pickup list of their own: on a conflict Atlas Academy's data wins.
+    """
+    fills = fills or []
+    if not (extra or fills) or not isinstance(snapshot, dict):
+        return snapshot
+    by_id = {fill["id"]: fill for fill in fills}
+    gachas: list[Any] = []
+    for entry in snapshot.get("gachas") or []:
+        fill = by_id.get(int_of(entry.get("id"))) if isinstance(entry, dict) else None
+        # only what a fill may change: the banner stays Atlas Academy's, source included
+        if fill is not None and not entry.get("feat"):
+            gachas.append({**entry, **{key: fill[key] for key in FILL_KEYS if key in fill}})
+        else:
+            gachas.append(entry)
+    known = {int_of(entry.get("id")) for entry in gachas if isinstance(entry, dict)}
+    merged = dict(snapshot)
+    merged["gachas"] = gachas + [entry for entry in extra if entry["id"] not in known]
+    return merged
+
+
 def _item_from_servant(entry: dict[str, Any], display_name: str) -> GameItem:
     return GameItem(
         kind="servant",
@@ -414,6 +531,9 @@ def _banner_from_entry(entry: dict[str, Any]) -> Banner:
         opened_at=int_of(entry.get("open")),
         closed_at=int_of(entry.get("close")),
         featured_svt_ids=tuple(int_of(x) for x in (entry.get("feat") or []) if int_of(x)),
+        source=_text(entry.get("src")) or BANNER_SOURCE_ATLAS,
+        title=_text(entry.get("title")),
+        pickup_banner=bool(entry.get("pickup")),
     )
 
 

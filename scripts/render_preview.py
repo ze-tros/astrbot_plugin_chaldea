@@ -15,6 +15,7 @@ import json
 import random
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -216,34 +217,91 @@ def _trend_records(data: GameData, now: int, total: int = 754, lucky: int = 17, 
 def _old_account(data: GameData, snapshot: dict[str, Any], records: list[dict[str, Any]], now: int) -> dict[str, Any]:
     """The demo account data as a long-time player's looks: a few hundred earlier banners on record.
 
-    The recent banners keep their counters (minus the pulls the demo records cover); older
-    banners get a counter of their own, dated around the time each opened.
+    The recent banners keep their counters (minus the pulls the demo records cover). Older
+    banners get a counter of their own, dated around the time each opened. Every ★5 servant the
+    图鉴 counts but the records do not show came out of one of them: off a banner that featured
+    the servant, and that banner's pickup counter says so, or else off some other banner while
+    it was summoned, and the servant card's obtain time says so. That is the shape a real
+    account's data has.
     """
     covered = {int(record.get("banner_id") or 0) for record in records}
     rows = [dict(entry) for entry in snapshot["gacha_counts"] if int(entry["gacha_id"]) in covered]
+    on_record: Counter = Counter(
+        int(record.get("svt_id") or 0) for record in records if record.get("kind") == "servant" and int(record.get("rarity") or 0) == 5
+    )
+    collection = {int(entry["svt_id"]): dict(entry) for entry in snapshot["collection"]}
+    owed: Counter = Counter()
+    for svt_id, entry in collection.items():
+        servant = data.get_servant(svt_id)
+        if servant is not None and servant.rarity == 5:
+            owed[svt_id] += max(0, int(entry.get("get_num") or 0) - on_record[svt_id])
     closed = [
         banner
         for banner in data.banners
         if banner.gacha_type in ("stone", "chargeStone") and banner.closed_at < now - 60 * 86400
     ]
-    older = random.sample(closed, 330)
-    weights = [random.random() ** 3 + 0.05 for _ in older]  # many small banners, a few heavy ones
-    earlier_five = max(0, sum(int(entry["total_get"]) for entry in snapshot["collection"] if data.get_servant(int(entry["svt_id"])).rarity == 5) - trend_fives(records))
-    target = round(earlier_five / 0.0125)
-    for banner, weight in zip(older, weights):
+    featuring: dict[int, list[Any]] = {}
+    for banner in closed:
+        for svt_id in banner.featured_svt_ids:
+            featuring.setdefault(svt_id, []).append(banner)
+    used: set[int] = set()
+    chosen: list[tuple[Any, int, int]] = []  # (banner, its pickup ★5 servant or 0, its first summon)
+    off_banner: list[tuple[int, int]] = []  # (servant, when its card says it came)
+
+    def take(banner: Any, pickup: int = 0) -> int:
+        """Put ``banner`` on record with ``pickup`` and return when it was first summoned."""
+        used.add(banner.gacha_id)
+        first = banner.opened_at + random.randint(3600, max(3601, banner.closed_at - banner.opened_at))
+        chosen.append((banner, pickup, first))
+        return first
+
+    for svt_id, copies in sorted(owed.items()):
+        banners = [banner for banner in featuring.get(svt_id, []) if banner.gacha_id not in used]
+        random.shuffle(banners)
+        featured = banners[:copies]
+        for banner in featured:
+            take(banner, svt_id)
+        # what no featuring banner is left for came off another banner while it was summoned,
+        # soon after its first summon
+        spare = [banner for banner in closed if banner.gacha_id not in used]
+        for banner in random.sample(spare, copies - len(featured)):
+            off_banner.append((svt_id, take(banner) + random.randint(0, 1400)))
+    rest = [banner for banner in closed if banner.gacha_id not in used]
+    random.shuffle(rest)
+    for banner in rest:
+        if len(chosen) >= 330:
+            break
+        pickups = [svt_id for svt_id in banner.featured_svt_ids if svt_id in owed or svt_id in on_record]
+        if pickups and random.random() < 0.08:
+            # a later copy of a servant the account already had
+            svt_id = random.choice(pickups)
+            take(banner, svt_id)
+            entry = collection.setdefault(svt_id, {"svt_id": svt_id, "total_get": 0, "get_num": 0, "np_max": 0, "first_at": 0, "last_at": 0})
+            # the 图鉴 counts every summoned copy, those on record included
+            entry["get_num"] = max(int(entry.get("get_num") or 0), on_record[svt_id]) + 1
+            entry["total_get"] = int(entry.get("total_get") or 0) + 1
+        else:
+            take(banner)
+    weights = [random.random() ** 3 + 0.05 for _ in chosen]  # many small banners, a few heavy ones
+    for (banner, pickup, first), weight in zip(chosen, weights):
+        summons = max(1, round(6000 * weight / sum(weights)))
         rows.append(
             {
                 "gacha_id": banner.gacha_id,
-                "num": max(1, round(target * weight / sum(weights))),
-                "created_at": banner.opened_at + random.randint(3600, max(3601, banner.closed_at - banner.opened_at)),
+                "num": summons,
+                "created_at": first,
                 "category": banner_category(banner, banner.gacha_id),
+                "last_pull_at": first + 900,
+                "pickup_get": 1 if pickup else 0,
+                "pickup_lose": summons - random.randint(1, summons) if pickup else summons,
             }
         )
-    return {**snapshot, "gacha_counts": rows}
-
-
-def trend_fives(records: list[dict[str, Any]]) -> int:
-    return sum(1 for record in records if record.get("kind") == "servant" and int(record.get("rarity") or 0) == 5)
+    # the off-banner copies: their first card is dated inside the sitting they came out of
+    dated = dict(off_banner)
+    servants = [
+        {**entry, "created_at": dated.get(int(entry["svt_id"]), entry["created_at"])} for entry in snapshot["servants"]
+    ]
+    return {**snapshot, "gacha_counts": rows, "collection": list(collection.values()), "servants": servants}
 
 
 def build_contexts() -> dict[str, tuple[dict[str, Any], int, str]]:
@@ -257,6 +315,8 @@ def build_contexts() -> dict[str, tuple[dict[str, Any], int, str]]:
     records = _demo_records(data, now)
     result = analyze(records, data, target_banner_id=5003754)
     trend_result = analyze(_trend_records(data, now), data)
+    # the account as a long-time player's: its earlier banners are on record too
+    old_account = _old_account(data, snapshot, trend_result["records"], now)
     rarity, class_key, keyword, page = parse_box_filters(["5星"])
     return {
         "help": (build_help_context(), 1240, "help/help.html"),
@@ -264,22 +324,12 @@ def build_contexts() -> dict[str, tuple[dict[str, Any], int, str]]:
         "account": (build_account_context({**account, "name": f"QQ {qq}"}, snapshot, now=now), 1100, "account/account.html"),
         "box": (build_box_context(snapshot, data, min_rarity=rarity, class_key=class_key, keyword=keyword, page=page), 1100, "box/box.html"),
         "inventory": (build_inventory_context(snapshot, data, category="material"), 1100, "inventory/inventory.html"),
-        "gacha-counts": (build_gacha_counts_context(snapshot, data), 1100, "gacha-counts/gacha-counts.html"),
-        "analysis": (build_analysis_context(result, account, data, now=now), 1140, "gacha/analysis.html"),
-        "pity": (build_pity_context(result, account, now=now), 920, "gacha/pity.html"),
-        "records": (build_record_context(result, account, data), 760, "gacha/records.html"),
+        "gacha-counts": (build_gacha_counts_context(old_account, data, records=trend_result["records"]), 1100, "gacha-counts/gacha-counts.html"),
+        "analysis": (build_analysis_context(result, account, data, now=now, snapshot=old_account), 1140, "gacha/analysis.html"),
+        "pity": (build_pity_context(result, account, now=now, snapshot=old_account, game_data=data), 920, "gacha/pity.html"),
+        "records": (build_record_context(result, account, data, snapshot=old_account), 760, "gacha/records.html"),
         "five": (build_five_context(result, account, data, snapshot=snapshot), 1100, "gacha/five.html"),
-        "trend": (
-            build_trend_context(
-                trend_result,
-                account,
-                data,
-                now=now,
-                snapshot=_old_account(data, snapshot, trend_result["records"], now),
-            ),
-            1140,
-            "gacha/trend.html",
-        ),
+        "trend": (build_trend_context(trend_result, account, data, now=now, snapshot=old_account), 1140, "gacha/trend.html"),
         "trend-local": (
             build_trend_context(trend_result, account, data, now=now, include_history=False),
             1140,

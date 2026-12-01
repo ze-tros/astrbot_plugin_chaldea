@@ -13,9 +13,13 @@
     <header class="top">
       <div>
         <h1 class="title">{{ title }}</h1>
-        <p class="subtitle">{{ accountName }} · 共 {{ total }} 条 · 第 {{ page }} / {{ pages }} 页</p>
+        <p class="subtitle">{{ accountName }} · 共 {{ total }} 条{% if restored %}（其中 {{ restored }} 条来自游戏记录）{% endif %} · 第 {{ page }} / {{ pages }} 页</p>
       </div>
     </header>
+
+    {% if restored %}
+    <p class="muted note">召唤履历只保留约两个月。更早的召唤游戏没有留下逐抽记录，只有四星以上从者首张的获得时间（卡片时间）或所在卡池的 UP 计数（卡池计数）。</p>
+    {% endif %}
 
     <div class="list">
       {% for row in rows %}
@@ -31,7 +35,7 @@
             <span class="stars">{{ row.stars }}</span>{{ row.name }}{% if row.isServant %}<span class="kind">从者</span>{% endif %}
           </div>
           {% if row.showBanner %}
-          <div class="rec-banner" title="{{ row.bannerName }}">{{ row.bannerName }}{% if row.inferred %} <i class="infer">推断</i>{% endif %}</div>
+          <div class="rec-banner" title="{{ row.bannerName }}">{{ row.bannerName }}{% if row.inferred %} <i class="infer">推断</i>{% endif %}{% if row.source %} <i class="infer">{{ row.source }}</i>{% endif %}</div>
           {% endif %}
         </div>
         {% if row.tag %}<span class="tag tag-{{ 'up' if row.tag == 'UP' else 'off' }}">{{ row.tag }}</span>{% endif %}

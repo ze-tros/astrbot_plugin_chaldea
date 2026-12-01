@@ -236,7 +236,7 @@ def analyze(
                 "pull": counter["total"],
                 "up": state,
                 "banner_id": banner_id,
-                "banner_name": banner.name if banner else "",
+                "banner_name": banner.display_name if banner else "",
                 "inferred": bool(record.get("banner_inferred")),
             }
         )
@@ -319,7 +319,7 @@ def _banner_stats(
     )
     return {
         "banner_id": banner_id,
-        "name": banner.name if banner else "常驻 / 未标注卡池",
+        "name": banner.display_name if banner else "常驻 / 未标注卡池",
         "inferred": any(record.get("banner_inferred") for record in chunk),
         "total": len(chunk),
         "five": five_count,
@@ -409,7 +409,7 @@ def pity_progress(
     daily = is_daily_rotation(banner)
     base: dict[str, Any] = {
         "banner_id": banner.gacha_id,
-        "banner_name": banner.name,
+        "banner_name": banner.display_name,
         "daily": daily,
         "targets": [],
         "pulled": 0,

@@ -20,7 +20,7 @@ ensure_framework_stubs()
 import core.sync as sync_module  # noqa: E402
 from core.fgo_cn import FgoError  # noqa: E402
 from core.gacha_store import GachaStore  # noqa: E402
-from core.gamedata import GameData  # noqa: E402
+from core.gamedata import GameData, merge_extra_banners, parse_extra_banners  # noqa: E402
 from core.sync import (  # noqa: E402
     history_payload,
     is_fresh_account,
@@ -30,6 +30,7 @@ from core.sync import (  # noqa: E402
 )
 from tests.fixtures import CASTORIA_BANNER, FRIEND_BANNER, GSSR_BANNER, HAKUNO_BANNER, make_snapshot  # noqa: E402
 from tests.test_account import toplogin_payload  # noqa: E402
+from tests.test_gacha_extra import OLD_BAG, OLD_BANNER  # noqa: E402
 
 CREDENTIAL = {"uid": "1", "access_key": "key", "server": "android", "device_id": "f" * 32}
 UNKNOWN_BANNER = 999999
@@ -140,6 +141,15 @@ class PlanTests(unittest.TestCase):
             sync_module.MAX_HISTORY_BANNERS = original
         self.assertEqual(plan.fetch, [(GSSR_BANNER, 11), (HAKUNO_BANNER, 10)])
         self.assertEqual((plan.deferred, plan.skipped), (1, 2))
+
+    def test_supplement_banners_are_never_fetched(self) -> None:
+        # the early-CN banners closed long before the game's history begins: no request, and
+        # not a "skipped" one either, now that the data knows them
+        data = GameData(merge_extra_banners(make_snapshot(), parse_extra_banners([OLD_BANNER, OLD_BAG])))
+        old = [{"gacha_id": OLD_BANNER["id"], "num": 20, "created_at": 1_580_000}, {"gacha_id": OLD_BAG["id"], "num": 11, "created_at": 1_590_000}]
+        plan = plan_history(counts() + old, None, data)
+        self.assertEqual(plan.fetch, [(GSSR_BANNER, 11), (HAKUNO_BANNER, 10), (CASTORIA_BANNER, 330)])
+        self.assertEqual((plan.deferred, plan.skipped), (0, 2))
 
     def test_history_payload_and_fresh_account(self) -> None:
         self.assertEqual(history_payload([{"a": 1}]), {"cache": {"replaced": {"userGachaDrawHistory": [{"a": 1}]}}})

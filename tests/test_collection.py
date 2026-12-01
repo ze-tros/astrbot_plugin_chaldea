@@ -12,7 +12,6 @@ import sys
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -43,17 +42,24 @@ from core.cards import (  # noqa: E402
 )
 from core.gacha import KIND_EQUIP, KIND_SERVANT  # noqa: E402
 from core.gacha_cards import (  # noqa: E402
+    analysis_text,
+    build_analysis_context,
     build_five_context,
+    build_pity_context,
+    build_record_context,
     build_trend_context,
     five_text,
     history_lead,
+    pity_text,
+    record_text,
     summon_statistics,
     trend_text,
 )
 from core.analysis import analyze, luck_grade  # noqa: E402
-from core.gamedata import GameData  # noqa: E402
-from tests.fixtures import CASTORIA_BANNER, FILLER_CE, GSSR_BANNER, HAKUNO_BANNER, WEEKLY_BANNER, make_snapshot  # noqa: E402
+from core.gamedata import Banner, GameData, merge_extra_banners, parse_extra_banners  # noqa: E402
+from tests.fixtures import CASTORIA_BANNER, CASTORIA_RERUN, FILLER_CE, GSSR_BANNER, HAKUNO_BANNER, WEEKLY_BANNER, make_snapshot  # noqa: E402
 from tests.test_account import SERVER_TIME, USER_ID, toplogin_payload  # noqa: E402
+from tests.test_gacha_extra import OLD_BAG, OLD_BANNER  # noqa: E402
 
 FRIEND_GACHA = 1
 UNKNOWN_BANNER = 999
@@ -67,7 +73,7 @@ def history_payload(*, totals: bool = True) -> dict:
     replaced["userSvtCollection"] = [
         {"userId": USER_ID, "svtId": 504500, "status": 2, "getNum": 2, "totalGetNum": 3 if totals else 0, "treasureDeviceLv1": 2, "createdAt": 1_100_000, "updatedAt": 1_800_000},
         {"userId": USER_ID, "svtId": 102200, "status": 2, "getNum": 1, "totalGetNum": 1 if totals else 0, "createdAt": 1_050_000, "updatedAt": 0},
-        # obtained twice, none left in the box: sold or used as material
+        # obtained twice, never summoned: exchanged or gifted, and no longer in the box
         {"userId": USER_ID, "svtId": 100100, "status": 2, "getNum": 0, "totalGetNum": 2 if totals else 0, "createdAt": 900_000, "updatedAt": 1_200_000},
         # met as an enemy or support only: not contracted
         {"userId": USER_ID, "svtId": 302400, "status": 1, "totalGetNum": 0},
@@ -80,6 +86,58 @@ def history_payload(*, totals: bool = True) -> dict:
         {"userId": USER_ID, "gachaId": FRIEND_GACHA, "num": 4000, "createdAt": 1_560_000},
         {"userId": USER_ID, "gachaId": GSSR_BANNER, "num": 11, "createdAt": 1_600_000},
         {"userId": USER_ID, "gachaId": UNKNOWN_BANNER, "num": 5, "createdAt": 1_570_000},
+    ]
+    return data
+
+
+def servant_card(index: int, svt_id: int, np: int, created_at: int) -> dict:
+    """A ``userSvt`` row as the game sends it; ``createdAt`` is when the card's first copy arrived."""
+    return {
+        "id": index, "svtId": svt_id, "limitCount": 0, "lv": 1, "exp": 0,
+        "skillLv1": 1, "skillLv2": 1, "skillLv3": 1, "treasureDeviceLv1": np,
+        "exceedCount": 0, "hp": 1, "atk": 1, "isLock": 0, "createdAt": created_at,
+    }
+
+
+CASTER_FIRST_COPY = 1_510_000
+OFF_BANNER_FIVE = 302000
+UNPLACED_FIVE = 704700
+
+
+def restored_payload() -> dict:
+    """``history_payload`` dated the way the game dates summons older than the history.
+
+    The Caster banner's 300 summons before the records gave one pickup ★5 (504500, dated by its
+    first card) and one off-banner ★5 (302000); the banner's pickup counter agrees. The 福袋 gave
+    500300. 704700 was summoned before every counter the account still has, and 100100 was
+    exchanged: obtained, never summoned.
+    """
+    data = history_payload()
+    replaced = data["cache"]["replaced"]
+    replaced["userSvt"] = [
+        servant_card(1, 504500, 3, CASTER_FIRST_COPY),
+        servant_card(2, OFF_BANNER_FIVE, 1, 1_515_000),
+        servant_card(3, 100200, 2, 1_512_000),
+        servant_card(4, UNPLACED_FIVE, 2, 900_000),
+        {"id": 5, "svtId": 9400340, "limitCount": 0, "lv": 20, "exp": 0, "isLock": 0, "createdAt": 1_513_000},
+        servant_card(6, 500300, 1, 1_600_030),
+    ]
+    replaced["userSvtCollection"] = [
+        {"userId": USER_ID, "svtId": 504500, "status": 2, "getNum": 3, "totalGetNum": 3, "treasureDeviceLv1": 3, "createdAt": 1_100_000, "updatedAt": 1_800_000},
+        {"userId": USER_ID, "svtId": OFF_BANNER_FIVE, "status": 2, "getNum": 1, "totalGetNum": 1, "treasureDeviceLv1": 1, "createdAt": 1_515_000, "updatedAt": 1_515_000},
+        {"userId": USER_ID, "svtId": 500300, "status": 2, "getNum": 1, "totalGetNum": 1, "treasureDeviceLv1": 1, "createdAt": 1_600_030, "updatedAt": 1_600_030},
+        {"userId": USER_ID, "svtId": UNPLACED_FIVE, "status": 2, "getNum": 2, "totalGetNum": 2, "treasureDeviceLv1": 2, "createdAt": 900_000, "updatedAt": 900_000},
+        # exchanged twice, never summoned
+        {"userId": USER_ID, "svtId": 100100, "status": 2, "getNum": 0, "totalGetNum": 2, "createdAt": 900_000, "updatedAt": 1_200_000},
+        {"userId": USER_ID, "svtId": 100200, "status": 2, "getNum": 2, "totalGetNum": 2, "treasureDeviceLv1": 2, "createdAt": 1_512_000, "updatedAt": 1_512_000},
+        {"userId": USER_ID, "svtId": 302400, "status": 1, "totalGetNum": 0},
+    ]
+    replaced["userGachaPickupCollateral"] = [
+        # the Caster banner gave 3 pickup ★5, 7 summons before its last one
+        {"userId": USER_ID, "gachaPickupCollateralGroupId": 1, "type": 1, "rarity": 5, "stackLoseNum": 7, "getNum": 3, "createdAt": 1_500_000, "updatedAt": 1_520_000},
+    ]
+    replaced["userGachaExtraCount"] = [
+        {"userId": USER_ID, "extraGroupId": 1, "count": 3, "createdAt": 1_502_000, "updatedAt": 1_519_000},
     ]
     return data
 
@@ -100,7 +158,7 @@ class HistoryCase(unittest.TestCase):
 
 class CollectionParsingTests(HistoryCase):
     def test_obtained_servants_with_their_totals(self) -> None:
-        self.assertEqual(SNAPSHOT_VERSION, 2)
+        self.assertEqual(SNAPSHOT_VERSION, 3)
         self.assertEqual(self.snapshot["version"], SNAPSHOT_VERSION)
         rows = {row["svt_id"]: row for row in self.snapshot["collection"]}
         self.assertEqual(sorted(rows), [100100, 102200, 504500], "met-only, enemy-only and unknown entries stay out")
@@ -111,6 +169,7 @@ class CollectionParsingTests(HistoryCase):
         self.assertEqual((rows[100100]["total_get"], rows[100100]["get_num"], rows[100100]["first_at"]), (2, 0, 900_000))
         # the enemy-only entry and the unknown servant: counted, so a card can say so
         self.assertEqual(self.snapshot["collection_skipped"], 2)
+        self.assertTrue(self.snapshot["has_summon_counts"], "the 图鉴 tells summoned copies from exchanged ones")
 
     def test_missing_table_leaves_the_collection_empty(self) -> None:
         snapshot = parse_toplogin(toplogin_payload(), self.data, now=SERVER_TIME)
@@ -130,12 +189,17 @@ class CollectionParsingTests(HistoryCase):
                 (CASTORIA_BANNER, GACHA_PICKUP),
             ],
         )
-        story = SimpleNamespace(gacha_type="stone", featured_svt_ids=[])
-        pickup = SimpleNamespace(gacha_type="stone", featured_svt_ids=[1])
-        paid = SimpleNamespace(gacha_type="chargeStone", featured_svt_ids=[1])
-        friend = SimpleNamespace(gacha_type="friendPoint", featured_svt_ids=[])
+        story = Banner(5001234, "剧情召唤", "stone", 0, 1, ())
+        pickup = Banner(5001234, "", "stone", 0, 1, (1,))
+        named = Banner(5001234, "新年2021推荐召唤(每日替换)", "stone", 0, 1, ())
+        flagged = Banner(5001234, "新年卡池0224", "stone", 0, 1, (), pickup_banner=True)
+        paid = Banner(5001234, "", "chargeStone", 0, 1, (1,))
+        friend = Banner(5001234, "", "friendPoint", 0, 1, ())
         self.assertEqual(banner_category(story, 5001234), GACHA_STORY)
         self.assertEqual(banner_category(pickup, 5001234), GACHA_PICKUP)
+        # without a pickup list, the game's own wording and the supplement still tell a pickup banner
+        self.assertEqual(banner_category(named, 5001234), GACHA_PICKUP)
+        self.assertEqual(banner_category(flagged, 5001234), GACHA_PICKUP)
         self.assertEqual(banner_category(paid, 5001234), GACHA_LUCKY_BAG)
         self.assertEqual(banner_category(friend, 5001234), GACHA_FRIEND)
         self.assertEqual(banner_category(None, 5001234), GACHA_UNKNOWN)
@@ -185,17 +249,18 @@ class FiveStarCardTests(HistoryCase):
         stats = summon_statistics(self.snapshot, self.data)
         self.assertEqual((stats["total_pulls"], stats["banners"], stats["friend_pulls"], stats["lucky_bags"]), (356, 4, 4000, 1))
         self.assertEqual((stats["has_total"], stats["skipped_servants"]), (True, 2))
-        self.assertEqual(stats["by_rarity"][5], {"kinds": 1, "copies": 2, "total": 5})
-        self.assertEqual(stats["by_rarity"][4], {"kinds": 0, "copies": 0, "total": 0})
+        self.assertEqual(stats["by_rarity"][5], {"kinds": 1, "copies": 2, "total": 5, "summoned": 2})
+        self.assertEqual(stats["by_rarity"][4], {"kinds": 0, "copies": 0, "total": 0, "summoned": 0})
 
         ctx = build_five_context({"records": []}, ACCOUNT, self.data, snapshot=self.snapshot)
         self.assertEqual((ctx["title"], ctx["subtitle"]), ("五星从者", "按游戏图鉴统计 · 共 2 位"))
         self.assertEqual(
-            [(row["name"], row["rarity"], row["np"], row["copies"], row["totalGet"], row["gone"], row["firstAt"]) for row in ctx["rows"]],
+            [(row["name"], row["rarity"], row["np"], row["copies"], row["totalGet"], row["summoned"], row["gone"], row["firstAt"]) for row in ctx["rows"]],
             [
-                # no date: the 图鉴 row's timestamps are not known to be obtain dates
-                ("阿尔托莉雅·卡斯特〔Caster〕", 5, 3, 2, 3, False, ""),
-                ("阿尔托莉雅·潘德拉贡〔Saber〕", 5, 0, 0, 2, True, ""),
+                # dated by the servant's first card, the only copy the game dates
+                ("阿尔托莉雅·卡斯特〔Caster〕", 5, 3, 2, 3, 2, False, day(1_100_000)),
+                # obtained twice, never summoned, no card left: nothing to date
+                ("阿尔托莉雅·潘德拉贡〔Saber〕", 5, 0, 0, 2, 0, True, ""),
             ],
         )
         self.assertEqual(
@@ -211,10 +276,22 @@ class FiveStarCardTests(HistoryCase):
         text = five_text(ctx)
         self.assertIn("五星从者：按游戏图鉴统计 · 共 2 位（第 1/1 页）", text)
         self.assertIn("历年召唤 356（4 个卡池 · 不含友情点）", text)
-        self.assertIn("★★★★★ 阿尔托莉雅·卡斯特〔Caster〕 宝具3（持有 2 张） 累计获得 3 张", text)
-        self.assertIn("★★★★★ 阿尔托莉雅·潘德拉贡〔Saber〕 宝具0（持有 0 张） 累计获得 2 张 已不在从者箱", text)
-        self.assertNotIn(day(1_100_000), text, "no obtain date is claimed")
+        self.assertIn(f"★★★★★ 阿尔托莉雅·卡斯特〔Caster〕 宝具3（持有 2 张） 累计获得 3 张（召唤获得 2 张） {day(1_100_000)}", text)
+        self.assertIn("★★★★★ 阿尔托莉雅·潘德拉贡〔Saber〕 宝具0（持有 0 张） 累计获得 2 张（召唤获得 0 张） 已不在从者箱", text)
         self.assertIn("来自游戏的从者图鉴", ctx["hint"])
+
+    def test_a_date_of_the_dex_is_never_shown(self) -> None:
+        # the 图鉴 row was created when the servant was only met; its earliest card dates the real obtain
+        payload = history_payload()
+        payload["cache"]["replaced"]["userSvtCollection"][0]["createdAt"] = 900_000
+        payload["cache"]["replaced"]["userSvt"][0]["createdAt"] = 1_400_000  # the other card says 1_200_000
+        snapshot = parse_toplogin(payload, self.data, now=SERVER_TIME)
+        ctx = build_five_context({"records": []}, ACCOUNT, self.data, snapshot=snapshot)
+        self.assertEqual(ctx["rows"][0]["firstAt"], day(1_200_000))
+        # every card gone: the records date the first copy
+        gone = dict(snapshot, servants=[])
+        ctx = build_five_context({"records": [{"kind": "servant", "rarity": 5, "svt_id": 504500, "name": "x", "ts": 1_100_000}, {"kind": "servant", "rarity": 5, "svt_id": 504500, "name": "x", "ts": 1_050_000}]}, ACCOUNT, self.data, snapshot=gone)
+        self.assertEqual(ctx["rows"][0]["firstAt"], day(1_050_000))
 
     def test_paging_and_the_four_star_filter(self) -> None:
         first = build_five_context({"records": []}, ACCOUNT, self.data, snapshot=self.snapshot, page_size=1)
@@ -286,6 +363,26 @@ class GachaCountsCardTests(HistoryCase):
         empty = build_gacha_counts_context({"gacha_counts": []}, self.data)
         self.assertEqual((empty["totalPulls"], empty["bannerCount"], empty["rows"], empty["nextTip"]), (0, 0, [], ""))
 
+    def test_a_banner_the_data_learned_later_is_classified_by_itself(self) -> None:
+        # an older sync stored "unknown" for these ids; the supplement knows them now, no new sync needed
+        data = GameData(merge_extra_banners(make_snapshot(), parse_extra_banners([OLD_BANNER, OLD_BAG])))
+        snapshot = dict(self.snapshot)
+        snapshot["gacha_counts"] = [
+            {"gacha_id": OLD_BANNER["id"], "num": 20, "created_at": 1_580_000, "category": GACHA_UNKNOWN},
+            {"gacha_id": OLD_BAG["id"], "num": 11, "created_at": 1_590_000, "category": GACHA_UNKNOWN},
+        ]
+        ctx = build_gacha_counts_context(snapshot, data)
+        self.assertEqual(
+            [(row["name"], row["categoryLabel"]) for row in ctx["rows"]],
+            [("空境联动-两仪式", "推荐召唤"), ("2017新年福袋", "福袋 / 有偿")],
+        )
+        self.assertEqual(
+            [(item["label"], item["value"]) for item in ctx["summary"]],
+            [("推荐召唤", "20 抽"), ("福袋 / 有偿", "1 次 · 11 抽"), ("友情点", "0 抽 · 不计入合计")],
+        )
+        self.assertIn("空境联动-两仪式", gacha_counts_text(ctx))
+        self.assertNotIn("未知卡池", gacha_counts_text(ctx))
+
     def test_account_card_uses_the_same_total(self) -> None:
         ctx = build_account_context(ACCOUNT, self.snapshot, now=SERVER_TIME)
         tiles = {stat["label"]: (stat["value"], stat["sub"]) for stat in ctx["counts"]}
@@ -326,68 +423,121 @@ class TrendHistoryTests(HistoryCase):
                 (GSSR_BANNER, 11, "新人御主冲刺福袋召唤"),
             ],
         )
-        self.assertEqual((history["pulls"], history["five"]), (326, 3), "5 ever obtained per the 图鉴 minus the 2 on record")
-        self.assertEqual((history["account_pulls"], history["account_five"]), (356, 5))
+        # both copies the 图鉴 counts as summoned are on record: none came out of the earlier pulls
+        self.assertEqual((history["pulls"], history["five"], history["unplaced"]), (326, 0, []))
+        self.assertEqual((history["account_pulls"], history["account_five"]), (356, 2), "summoned copies, not every copy ever obtained")
         self.assertEqual(history_lead(self.result, None, self.data), None)
         self.assertEqual(history_lead(self.result, parse_toplogin(toplogin_payload(), self.data), self.data), None)
 
     def test_curve_covers_the_whole_account(self) -> None:
-        rate = 3 / 326 * 100
-        ctx = build_trend_context(self.result, ACCOUNT, self.data, snapshot=self.snapshot, now=SERVER_TIME)
+        # dated account data: the earlier banners gave 3 ★5 servants, 2 copies belong to no banner
+        snapshot = parse_toplogin(restored_payload(), self.data, now=SERVER_TIME)
+        ctx = build_trend_context(self.result, ACCOUNT, self.data, snapshot=snapshot, now=SERVER_TIME)
         self.assertEqual(ctx["subtitle"], "累计出率，含更早的卡池")
         lead = ctx["lead"]
-        self.assertEqual((lead["banners"], lead["pulls"], lead["five"]), (4, 326, 3))
-        self.assertAlmostEqual(lead["rate"], rate)
+        self.assertEqual((lead["banners"], lead["pulls"], lead["five"], lead["unattributed"]), (4, 326, 5, 2))
+        self.assertAlmostEqual(lead["rate"], 5 / 326 * 100)
         self.assertEqual(
-            [(row["name"], row["pulls"], row["isBag"]) for row in lead["biggest"]],
+            [(row["name"], row["pulls"], row["five"], row["isBag"]) for row in lead["biggest"]],
             [
-                ("「冠位戴冠战：Caster」 阿尔托莉雅·卡斯特推荐召唤", 300, False),
-                ("新人御主冲刺福袋召唤", 11, True),
-                ("限时 岸波白野推荐召唤", 10, False),
-                ("卡池 999", 5, False),
+                ("「冠位戴冠战：Caster」 阿尔托莉雅·卡斯特推荐召唤", 300, 2, False),
+                ("新人御主冲刺福袋召唤", 11, 1, True),
+                ("限时 岸波白野推荐召唤", 10, 0, False),
+                ("卡池 999", 5, 0, False),
             ],
         )
         stats = {stat["label"]: (stat["value"], stat["sub"]) for stat in ctx["stats"]}
-        self.assertEqual(stats["累计五星从者出率"], ("1.404%", "期望 1% · 高出 0.404 个百分点"))  # 5 of 356
-        self.assertEqual(stats["累计抽数"], ("356抽", "平均 71.2 抽出 1 个五星从者"))
-        self.assertEqual(stats["累计五星从者"], ("5骑", "礼装 0 · 期望 3.6 个"))
+        self.assertEqual(stats["累计五星从者出率"], ("1.966%", "期望 1% · 高出 0.966 个百分点"))  # 7 of 356
+        self.assertEqual(stats["累计抽数"], ("356抽", "平均 50.9 抽出 1 个五星从者"))
+        # ★5 essences of the earlier pulls are counted from the cards still held: a lower bound
+        self.assertEqual(stats["累计五星从者"], ("7骑", "礼装 ≥1 · 期望 3.6 个"))
 
-        # one hollow dot per earlier banner, then the solid line starting where they end
+        # a hollow dot at the end of every earlier banner, at the rate that banner reached; the
+        # copies that belong to no banner ride on the first of them, so the solid line starts
+        # where the dashed one ends and nothing joins along the way
         from core.analysis import cumulative_rate
 
         curve_points = cumulative_rate(self.result["records"])["points"]
         svg = ctx["chartSvg"]
         self.assertEqual(svg.count('class="lead-mark"'), 4)
-        self.assertIn('<polyline class="lead" points="', svg)
         lead_points = svg.split('<polyline class="lead" points="')[1].split('"/>')[0].split()
         solid_points = svg.split('<polyline class="line" points="')[1].split('"/>')[0].split()
         self.assertEqual(len(lead_points), 4)
         self.assertEqual(len(solid_points), 1 + len(curve_points), "the join plus every point of the recorded curve")
-        # the ★5 dots sit at pull 326 + 6 and 326 + 20 of the whole account
+        # 300 pulls with 2 ★5 and the 2 that belong to no banner, then 15 without: the line
+        # steps down instead of staying flat
+        self.assertNotEqual(lead_points[0].split(",")[1], lead_points[2].split(",")[1])
+        self.assertNotIn("rise", svg)
+
+        # the recorded ★5 sit at pull 326 + 20 and 326 + 6 of the whole account, newest first;
+        # the restored ones follow, dated by their card instead of placed at a pull
+        recent = ctx["recentFives"]
+        self.assertEqual([(row["pull"], row["name"]) for row in recent[:2]], [(346, "x"), (332, "x")])
         self.assertEqual(
-            [row["pull"] for row in ctx["recentFives"]],
-            [346, 332],
+            [(row["name"], row["tag"], row["banner"]) for row in recent[2:]],
+            [
+                ("玉藻前〔Caster〕", "UP", "新人御主冲刺福袋召唤"),
+                ("阿尔托莉雅·潘德拉贡〔Lancer〕", "歪", "「冠位戴冠战：Caster」 阿尔托莉雅·卡斯特推荐召唤"),
+                ("阿尔托莉雅·卡斯特〔Caster〕", "UP", "「冠位戴冠战：Caster」 阿尔托莉雅·卡斯特推荐召唤"),
+                ("阿尔托莉雅·卡斯特〔Berserker〕", "-", "卡池未记录"),
+                ("阿尔托莉雅·卡斯特〔Berserker〕", "-", "卡池未记录"),
+            ],
         )
+        self.assertEqual(recent[-1]["date"], "时间未记录", "a copy the pickup counter placed has no date")
         self.assertEqual((ctx["localPulls"], ctx["localFive"]), (30, 2))
         self.assertIn('<line class="split" x1="', svg, "a divider where the recorded pulls begin")
         self.assertNotIn('class="split"', local_svg_of(build_trend_context(self.result, ACCOUNT, self.data, now=SERVER_TIME)))
         # the luck badge is graded on the whole account, not on the last two months
-        self.assertEqual(ctx["luck"], luck_grade(356 / 5, 356))
-        self.assertIn("更早的 4 个卡池", ctx["historyNote"])
-        self.assertIn("只有总数 3 个", ctx["historyNote"])
-        self.assertIn("是估算", ctx["historyNote"])
-        self.assertEqual(ctx["checkpoints"][-1], "第 356 抽 1.404%")
-        self.assertEqual(ctx["checkpoints"][0], f"第 300 抽 {rate:.3f}%")
+        self.assertEqual(ctx["luck"], luck_grade(356 / 7, 356))
+        self.assertIn("召唤履历保留期之前的 4 个卡池", ctx["historyNote"])
+        self.assertIn("五星从者 3 个来自各卡池的 UP 计数", ctx["historyNote"])
+        self.assertIn("另有 2 张五星从者归不到具体卡池，计入总数，算作最早获得的：折线从它们起步", ctx["historyNote"])
+        self.assertNotIn("估算", ctx["historyNote"])
+        self.assertEqual(ctx["checkpoints"][-1], "第 356 抽 1.966%")
+        # the first point carries the 2 copies besides its own 2: 4 of 300
+        self.assertEqual(ctx["checkpoints"][0], "第 300 抽 1.333%")
         self.assertEqual(lead_points[-1], solid_points[0])
 
         text = trend_text(ctx)
-        self.assertIn("累计五星从者出率 1.404%（期望 1% · 高出 0.404 个百分点）", text)
-        self.assertIn(f"更早的卡池：4 个，共 326 抽，五星从者 3 个，出率按总平均估算为 {rate:.3f}%（每个卡池一个点）；之后是本地记录的 30 抽", text)
-        self.assertIn("    300 抽 「冠位戴冠战：Caster」 阿尔托莉雅·卡斯特推荐召唤", text)
-        self.assertIn("    11 抽 新人御主冲刺福袋召唤（福袋 / 有偿）", text)
-        self.assertIn("    10 抽 限时 岸波白野推荐召唤", text)
-        self.assertIn("    5 抽 卡池 999", text)
+        self.assertIn("累计五星从者出率 1.966%（期望 1% · 高出 0.966 个百分点）", text)
+        self.assertIn("更早的卡池：4 个，共 326 抽，五星从者 5 个，出率 1.534%（每个卡池一个点，按游戏计数）；之后是本地记录的 30 抽", text)
+        self.assertIn("    300 抽 「冠位戴冠战：Caster」 阿尔托莉雅·卡斯特推荐召唤（五星从者 2 个）", text)
+        self.assertIn("    11 抽 新人御主冲刺福袋召唤（五星从者 1 个）（福袋 / 有偿）", text)
+        self.assertIn("    10 抽 限时 岸波白野推荐召唤（五星从者 0 个）", text)
+        self.assertIn("    5 抽 卡池 999（五星从者 0 个）", text)
         self.assertIn("第 332 抽", text, "the recorded ★5 are numbered within the whole account")
+        self.assertIn("阿尔托莉雅·卡斯特〔Caster〕（UP）「冠位戴冠战：Caster」 阿尔托莉雅·卡斯特推荐召唤", text)
+        self.assertIn("时间未记录 阿尔托莉雅·卡斯特〔Berserker〕（-）卡池未记录", text)
+
+    def test_many_copies_on_the_first_point_raise_the_axis(self) -> None:
+        # an old account: 40 copies belong to no banner, and the first banner on record is small.
+        # Laid on its point they start the curve far above the axis the rest of the curve needs;
+        # the axis follows them, or the start they are there to show would be out of the picture
+        payload = restored_payload()
+        for row in payload["cache"]["replaced"]["userSvtCollection"]:
+            if row["svtId"] == UNPLACED_FIVE:
+                row["getNum"] = row["totalGetNum"] = 40
+        ctx = build_trend_context(self.result, ACCOUNT, self.data, snapshot=parse_toplogin(payload, self.data, now=SERVER_TIME), now=SERVER_TIME)
+        self.assertEqual(ctx["lead"]["unattributed"], 40)
+        self.assertEqual({stat["label"]: stat["value"] for stat in ctx["stats"]}["累计五星从者出率"], "12.640%")  # 45 of 356
+        self.assertGreaterEqual(float(ctx["yMax"].rstrip("%")), (2 + 40) / 300 * 100)
+        self.assertEqual((ctx["clippedPulls"], ctx["checkpoints"][0]), (0, "第 300 抽 14.000%"))
+
+    def test_without_records_the_restored_banners_are_the_curve(self) -> None:
+        # an account synced before any history was fetched still has its whole curve
+        empty = analyze([], self.data)
+        snapshot = parse_toplogin(restored_payload(), self.data, now=SERVER_TIME)
+        ctx = build_trend_context(empty, ACCOUNT, self.data, snapshot=snapshot, now=SERVER_TIME)
+        # with nothing on record every summon is an earlier one: all 3 pickup ★5 of the Caster
+        # banner count, and so do the 2 copies that belong to no banner
+        self.assertEqual((ctx["lead"]["pulls"], ctx["lead"]["five"], ctx["lead"]["unattributed"], ctx["localPulls"]), (356, 7, 2, 0))
+        self.assertEqual(
+            {stat["label"]: stat["value"] for stat in ctx["stats"]},
+            {"累计五星从者出率": "1.966%", "累计抽数": "356抽", "累计五星从者": "7骑"},
+        )
+        self.assertEqual(ctx["chartSvg"].count('class="lead-mark"'), 4, "the four banners")
+        self.assertNotIn('class="split"', ctx["chartSvg"], "nothing is on record, so there is nothing to divide")
+        self.assertIn('class="end"', ctx["chartSvg"], "the final rate is still marked")
 
     def test_local_only_and_without_account_data(self) -> None:
         local = build_trend_context(self.result, ACCOUNT, self.data, now=SERVER_TIME)
@@ -402,23 +552,37 @@ class TrendHistoryTests(HistoryCase):
         self.assertEqual({stat["label"]: stat["value"] for stat in only_local["stats"]}["累计五星从者出率"], "6.667%")
 
     def test_when_the_stretch_cannot_be_drawn(self) -> None:
-        # the 图鉴 carries no total: the pulls of the earlier banners are known, their rate is not
-        without = parse_toplogin(history_payload(totals=False), self.data, now=SERVER_TIME)
+        # the 图鉴 tells neither summoned nor obtained copies: the pulls are known, their rate is not
+        payload = restored_payload()
+        for row in payload["cache"]["replaced"]["userSvtCollection"]:
+            row.pop("getNum", None)
+            row["totalGetNum"] = 0
+        without = parse_toplogin(payload, self.data, now=SERVER_TIME)
         history = history_lead(self.result, without, self.data)
         self.assertEqual((history["pulls"], history["five"], history["usable"]), (326, None, False))
         ctx = build_trend_context(self.result, ACCOUNT, self.data, now=SERVER_TIME, snapshot=without)
         self.assertEqual(ctx["lead"], None)
-        self.assertIn("图鉴没有累计获得数", ctx["historyNote"])
+        self.assertIn("图鉴没有召唤获得的张数", ctx["historyNote"])
         self.assertNotIn('class="lead"', ctx["chartSvg"])
         self.assertEqual({stat["label"]: stat["value"] for stat in ctx["stats"]}["累计抽数"], "30抽")
 
         # the records already cover every pull the game counted
         covered = dict(self.snapshot, gacha_counts=[{"gacha_id": CASTORIA_BANNER, "num": 30, "created_at": 1, "category": "pickup"}])
         history = history_lead(self.result, covered, self.data)
-        self.assertEqual((history["banners"], history["pulls"], history["five"], history["usable"]), ([], 0, 3, False))
+        self.assertEqual((history["banners"], history["pulls"], history["five"], history["usable"]), ([], 0, 0, False))
         ctx = build_trend_context(self.result, ACCOUNT, self.data, now=SERVER_TIME, snapshot=covered)
         self.assertIn("没有更早的卡池可以补", ctx["historyNote"])
         self.assertEqual(ctx["lead"], None)
+
+    def test_account_data_older_than_the_counters_says_so(self) -> None:
+        # account data from before v3: no pickup counters and no craft essence dates
+        snapshot = dict(self.snapshot, version=2)
+        snapshot["equips"] = [{key: value for key, value in entry.items() if key != "created_at"} for entry in self.snapshot["equips"]]
+        history = history_lead(self.result, snapshot, self.data)
+        self.assertEqual((history["pulls"], history["stale"]), (326, True))
+        ctx = build_trend_context(self.result, ACCOUNT, self.data, now=SERVER_TIME, snapshot=snapshot)
+        self.assertEqual(ctx["stats"][2]["sub"], "礼装 0（本地记录） · 期望 3.6 个")
+        self.assertIn("发送 fgo同步 可补全", ctx["historyNote"])
 
     def test_friend_point_counters_never_join_the_curve(self) -> None:
         snapshot = dict(self.snapshot)
@@ -432,10 +596,154 @@ class TrendHistoryTests(HistoryCase):
         result = analyze(summons(30, 6, 20) + summons(5, banner_id=WEEKLY_BANNER, start=1_900_000), self.data)
         history = history_lead(result, self.snapshot, self.data)
         self.assertEqual(history["pulls"], 326)
-        self.assertEqual(history["five"], 3)
+        self.assertEqual(history["five"], 0)
         ctx = build_trend_context(result, ACCOUNT, self.data, now=SERVER_TIME, snapshot=self.snapshot)
         self.assertEqual((ctx["localPulls"], ctx["stats"][1]["value"]), (35, "361抽"))
-        self.assertEqual(ctx["stats"][0]["value"], "1.385%")  # 5 of 361
+        self.assertEqual(ctx["stats"][0]["value"], "0.554%")  # 2 of 361
+
+
+class RestoredRecordTests(HistoryCase):
+    """`fgo记录` with the summons older than the history merged in at their dates."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.snapshot = parse_toplogin(restored_payload(), self.data, now=SERVER_TIME)
+        self.result = analyze(summons(30, 6, 20), self.data)
+
+    def test_older_servants_join_the_list_by_date(self) -> None:
+        ctx = build_record_context(self.result, ACCOUNT, self.data, page=2, snapshot=self.snapshot)
+        # 30 recorded pulls, then 3 earlier ★5, 1 earlier ★4 and the 2 copies that belong to no banner
+        self.assertEqual((ctx["total"], ctx["restored"], ctx["pages"], len(ctx["rows"])), (36, 6, 2, 16))
+        self.assertTrue(all(row["source"] == "" for row in ctx["rows"][:10]), "the recorded pulls come first, newest first")
+        caster = "「冠位戴冠战：Caster」 阿尔托莉雅·卡斯特推荐召唤"
+        self.assertEqual(
+            [(row["name"], row["tag"], row["source"], row["bannerName"]) for row in ctx["rows"][10:]],
+            [
+                ("玉藻前〔Caster〕", "UP", "卡片时间", "新人御主冲刺福袋召唤"),
+                ("阿尔托莉雅·潘德拉贡〔Lancer〕", "歪", "卡片时间", caster),
+                ("阿尔托莉雅·潘德拉贡〔Alter〕", "歪", "卡片时间", caster),
+                ("阿尔托莉雅·卡斯特〔Caster〕", "UP", "卡片时间", caster),
+                ("阿尔托莉雅·卡斯特〔Berserker〕", "", "卡片时间", "卡池未记录"),
+                ("阿尔托莉雅·卡斯特〔Berserker〕", "", "图鉴计数", "卡池未记录"),
+            ],
+        )
+        last = ctx["rows"][-1]
+        self.assertEqual((last["time"], last["rarity"], last["showBanner"]), ("时间未记录", 5, True))
+        text = record_text(ctx)
+        self.assertIn("共 36 条", text)
+        self.assertIn("[UP] 新人御主冲刺福袋召唤（卡片时间）", text)
+        self.assertIn("时间未记录 ★★★★★ 阿尔托莉雅·卡斯特〔Berserker〕 [] 卡池未记录（图鉴计数）", text)
+
+    def test_the_star_filter_applies_to_both_kinds(self) -> None:
+        ctx = build_record_context(self.result, ACCOUNT, self.data, rarity=5, snapshot=self.snapshot)
+        self.assertEqual((ctx["total"], ctx["restored"]), (7, 5), "2 on record, 3 restored with a date, 2 the 图鉴 alone counts")
+        self.assertTrue(all(row["rarity"] == 5 for row in ctx["rows"]))
+        four = build_record_context(self.result, ACCOUNT, self.data, rarity=4, snapshot=self.snapshot)
+        self.assertEqual((four["total"], [row["name"] for row in four["rows"]]), (1, ["阿尔托莉雅·潘德拉贡〔Alter〕"]))
+
+    def test_without_account_data_only_the_records_are_listed(self) -> None:
+        ctx = build_record_context(self.result, ACCOUNT, self.data)
+        self.assertEqual((ctx["total"], ctx["restored"]), (30, 0))
+
+
+class WholeAccountAnalysisTests(HistoryCase):
+    """`fgo抽卡` and `fgo保底` with the summons older than the history counted in."""
+
+    RERUN_COUNTS = {"gacha_id": CASTORIA_RERUN, "num": 330, "created_at": 1_700_000, "category": "pickup", "last_pull_at": 0, "pickup_get": 2, "pickup_lose": 5}
+
+    def setUp(self) -> None:
+        super().setUp()
+        # account data fetched after the recorded pulls
+        self.snapshot = parse_toplogin(restored_payload(), self.data, now=1_900_000)
+        self.result = analyze(summons(30, 6, 20), self.data)
+
+    def test_totals_cover_the_whole_account(self) -> None:
+        ctx = build_analysis_context(self.result, ACCOUNT, self.data, now=SERVER_TIME, snapshot=self.snapshot)
+        stats = {stat["label"]: (stat["value"], stat["sub"]) for stat in ctx["stats"]}
+        self.assertEqual(stats["总抽数"], ("356", "本地记录 30 · 更早 326"))
+        self.assertEqual(stats["五星从者"], ("7", "礼装 0 · 更早 ≥1"))  # 5 restored, 2 of them belonging to no banner
+        self.assertEqual(stats["平均出五星"], ("50.9抽", "期望 100 抽"))
+        # the game's own count for the banner pulled last: 7 summons since its last pickup ★5
+        self.assertEqual(stats["本池已垫"], ("7抽", "最近抽取的卡池 · 游戏内计数"))
+        # the 2 that belong to no banner are counted all the same, and are nobody's pickup nor off-banner
+        self.assertEqual(stats["UP / 歪"], ("4 / 1", "未知 2"))
+        self.assertEqual((ctx["luck"], ctx["subtitle"]), (luck_grade(50.9, 356), f"统计 1 个卡池 · {luck_grade(50.9, 356)}"))
+        self.assertIn("更早的 4 个卡池共 326 抽、五星从者 3 个", ctx["historyNote"])
+        self.assertIn("另有 2 张五星从者归不到具体卡池，计入总数，算作最早获得的", ctx["historyNote"])
+
+        # the recorded part of the banner and what the game counted for all of it
+        caster = ctx["bannerRows"][0]
+        self.assertEqual(
+            (caster["total"], caster["gamePulls"], caster["five"], caster["earlierFive"]),
+            (30, 330, 2, 2),
+        )
+        self.assertEqual((caster["pityFromGame"], caster["pity"], caster["toPity"], caster["lastUpPull"]), (True, 7, 323, 323))
+        target = ctx["target"]
+        self.assertEqual((target["fromGame"], target["counter"], target["toPity"], target["pulled"], target["complete"]), (True, 7, 323, 330, True))
+        self.assertEqual((target["lastUpPull"], target["gamePulls"]), (323, 330))
+        # two pickup ★5 on this banner: the counter cannot say which copies are whose, the records can
+        self.assertEqual([(row["name"], row["copies"]) for row in target["targets"]], [("阿尔托莉雅·卡斯特〔Caster〕", 2), ("玉藻前〔Lancer〕", 0)])
+        text = analysis_text(ctx)
+        self.assertIn("总抽数 356（本地记录 30 · 更早 326）", text)
+        self.assertIn("30 抽（游戏计数 330） · 五星 2（更早 2）（UP 2 / 歪 0）· 已垫 7（游戏内计数）", text)
+        self.assertIn("游戏内统计 330 抽 · 已召唤与已垫为游戏内计数", text)
+        self.assertNotIn("本地记录不全", text)
+
+    def test_records_newer_than_the_account_data_keep_their_own_count(self) -> None:
+        older = parse_toplogin(restored_payload(), self.data, now=SERVER_TIME)  # 29 s before the last recorded pull
+        ctx = build_analysis_context(self.result, ACCOUNT, self.data, now=SERVER_TIME, snapshot=older)
+        # counted from the records alone: the 10 summons since the ★5 at pull 20
+        self.assertEqual((ctx["target"]["fromGame"], ctx["target"]["counter"], ctx["target"]["lastUpPull"]), (False, 10, None))
+        self.assertEqual((ctx["bannerRows"][0]["pityFromGame"], ctx["bannerRows"][0]["pity"]), (False, 10))
+        self.assertEqual(ctx["stats"][3]["sub"], "最近抽取的卡池")
+
+    def test_pity_card_reads_the_game_counter(self) -> None:
+        snapshot = dict(self.snapshot, gacha_counts=self.snapshot["gacha_counts"] + [self.RERUN_COUNTS])
+        result = analyze(summons(30, 6, 20, banner_id=CASTORIA_RERUN), self.data)
+        ctx = build_pity_context(result, ACCOUNT, now=SERVER_TIME, snapshot=snapshot, game_data=self.data)
+        # 325 summons since the banner's last pickup ★5: the game is five summons from 确定召唤
+        self.assertEqual((ctx["fromGame"], ctx["counter"], ctx["toPity"], ctx["pulled"], ctx["lastUpPull"]), (True, 5, 325, 330, 325))
+        self.assertEqual([(row["name"], row["obtained"], row["copies"]) for row in ctx["targets"]], [("阿尔托莉雅·卡斯特〔Caster〕", True, 2)])
+        self.assertEqual((ctx["complete"], ctx["gamePulls"]), (True, 330))
+        text = pity_text(ctx)
+        self.assertIn("本轮已召唤 5 / 330 次，距确定召唤还差 325 抽", text)
+        self.assertIn("阿尔托莉雅·卡斯特〔Caster〕（已获得 ×2）", text)
+        self.assertIn("游戏内统计 330 抽 · 已召唤与已垫为游戏内计数", text)
+        self.assertIn("最后一次获得 UP：第 325 抽（游戏内计数）", text)
+        self.assertNotIn("本地记录不全", text)
+        # without account data the records alone are counted, as before
+        local = build_pity_context(result, ACCOUNT, now=SERVER_TIME)
+        self.assertEqual((local["fromGame"], local["counter"], local["lastUpPull"], local["gamePulls"]), (False, 10, None, None))
+
+    def test_banner_counts_card_lists_what_each_banner_gave(self) -> None:
+        snapshot = parse_toplogin(restored_payload(), self.data, now=1_900_000)
+        ctx = build_gacha_counts_context(snapshot, self.data, most=True, records=self.result["records"])
+        rows = {row["gachaId"]: row for row in ctx["rows"]}
+        # the Caster banner: 2 ★5 before the records and 2 on record, 3 of the 4 being its pickup
+        caster = rows[CASTORIA_BANNER]
+        self.assertEqual((caster["num"], caster["recorded"], caster["five"], caster["upFive"], caster["offFive"]), (330, 30, 4, 3, 1))
+        self.assertEqual((caster["lastUpPull"], caster["streak"], caster["ceFive"], caster["ceExact"]), (323, 7, 1, False))
+        bag = rows[GSSR_BANNER]
+        self.assertEqual((bag["five"], bag["upFive"], bag["offFive"], bag["lastUpPull"], bag["streak"]), (1, 1, 0, None, None))
+        self.assertIsNone(rows[FRIEND_GACHA]["five"], "friend-point summons give no ★5 servant")
+        self.assertEqual(ctx["fiveSummary"], {"label": "五星从者", "value": "7 张 · UP 4 / 歪 1 · 未归属 2"})
+        self.assertNotIn("没有计入", ctx["note"])
+        text = gacha_counts_text(ctx)
+        self.assertIn("五星从者 7 张 · UP 4 / 歪 1 · 未归属 2", text)
+        self.assertIn(
+            "330 抽 · 「冠位戴冠战：Caster」 阿尔托莉雅·卡斯特推荐召唤（阿尔托莉雅·卡斯特〔Caster〕 / 玉藻前〔Lancer〕）"
+            " · 五星从者 4（UP 3 / 歪 1） · 五星礼装 ≥1 · 最后一次 UP 第 323 抽 · 已垫 7 抽",
+            text,
+        )
+
+        # without the local summons every copy is an earlier one: 3 pickup ★5 of the Caster banner and 1 off-banner
+        whole = build_gacha_counts_context(snapshot, self.data, most=True)
+        self.assertEqual([row["five"] for row in whole["rows"] if row["gachaId"] == CASTORIA_BANNER], [4])
+        self.assertEqual(whole["fiveSummary"]["value"], "7 张 · UP 4 / 歪 1 · 未归属 2")
+        # account data without card dates or counters: the copies are known, not where they came from
+        bare = build_gacha_counts_context(parse_toplogin(history_payload(), self.data, now=SERVER_TIME), self.data, most=True)
+        self.assertEqual((bare["fiveSummary"]["value"], [row["five"] for row in bare["rows"]]), ("2 张 · UP 0 / 歪 0 · 未归属 2", [0, 0, 0, 0, None]))
+        self.assertIsNone(build_gacha_counts_context(parse_toplogin(toplogin_payload(), self.data, now=SERVER_TIME), self.data)["fiveSummary"])
 
 
 if __name__ == "__main__":

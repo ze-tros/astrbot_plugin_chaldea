@@ -15,9 +15,19 @@ from urllib.parse import unquote
 from .gamedata import GameData
 
 SNAPSHOT_FORMAT = "astrbot_plugin_chaldea.snapshot"
-SNAPSHOT_VERSION = 2
-"""v2 adds the servant collection (``userSvtCollection``) and the gacha category of each banner."""
+SNAPSHOT_VERSION = 3
+"""v2 adds the servant collection (``userSvtCollection``) and the gacha category of each banner.
+
+v3 keeps what restores the summons older than the in-game history: the pickup ★5 counter and
+last summon time of each banner, the obtain time of each craft essence, and whether the 图鉴
+counts the copies that came out of summons.
+"""
 SNAPSHOT_REGION = "cn"
+
+PICKUP_ROW_TOLERANCE = 5
+"""Seconds between a banner's first summon and the creation of its pickup ★5 counter row."""
+EXTRA_ROW_TOLERANCE = 4 * 60
+"""Seconds after a banner's first summon within which its bonus-counter row was created."""
 
 COLLECTION_OBTAINED = 2
 """``userSvtCollection.status``: 1 = met only, 2 = contracted (obtained)."""
@@ -158,7 +168,20 @@ def banner_category(banner: Any, gacha_id: int = 0) -> str:
         return GACHA_UNKNOWN
     if banner.gacha_type == "chargeStone":
         return GACHA_LUCKY_BAG
-    return GACHA_PICKUP if banner.featured_svt_ids else GACHA_STORY
+    return GACHA_PICKUP if banner.is_pickup else GACHA_STORY
+
+
+def counter_category(entry: dict[str, Any], banner: Any) -> str:
+    """Category of a ``userGacha`` counter, decided by what the game data knows now.
+
+    A snapshot keeps the category as it was at sync time. A banner the data has learned about
+    since, such as one from the early-CN supplement, is classified by the banner itself instead
+    of by the stored "unknown", so old snapshots need no new sync.
+    """
+    gacha_id = _int(entry.get("gacha_id"))
+    if banner is not None:
+        return banner_category(banner, gacha_id)
+    return _str(entry.get("category")) or banner_category(None, gacha_id)
 
 
 def is_friend_gacha(entry: dict[str, Any]) -> bool:
@@ -231,22 +254,12 @@ def parse_toplogin(data: dict[str, Any] | None, game_data: GameData, *, now: int
     login_rows = _table(data, "userLogin")
     tbl_rows = _table(data, "tblUserGame")
     # every banner the account ever summoned on, with the game's own pull counter
-    gacha_counts = sorted(
-        (
-            {
-                "gacha_id": gacha_id,
-                "num": max(0, _int(row.get("num"))),
-                "created_at": _int(row.get("createdAt")),
-                "category": banner_category(game_data.banner_by_id(gacha_id), gacha_id),
-            }
-            for row in _table(data, "userGacha")
-            if (gacha_id := _int(row.get("gachaId")))
-        ),
-        key=lambda entry: (entry["created_at"], entry["gacha_id"]),
-        reverse=True,
-    )
+    gacha_counts = _gacha_counts(data, game_data)
     # the in-game 图鉴: one row per servant ever met or obtained, with the total obtained
     collection, collection_skipped = _collection(data, game_data)
+    has_summon_counts = any(
+        _int(row.get("status")) == COLLECTION_OBTAINED and "getNum" in row for row in _table(data, "userSvtCollection")
+    )
     present: dict[tuple[int, int], int] = {}
     for row in _table(data, "userPresentBox"):
         key = (_int(row.get("objectId")), _int(row.get("giftType")))
@@ -295,6 +308,8 @@ def parse_toplogin(data: dict[str, Any] | None, game_data: GameData, *, now: int
         "gacha_counts": gacha_counts,
         "collection": collection,
         "collection_skipped": collection_skipped,
+        # a 图鉴 without ``getNum`` cannot tell summoned copies from exchanged or gifted ones
+        "has_summon_counts": has_summon_counts,
         "present_box": [
             {"object_id": object_id, "gift_type": gift_type, "num": num}
             for (object_id, gift_type), num in sorted(present.items(), key=lambda pair: -pair[1])
@@ -302,6 +317,52 @@ def parse_toplogin(data: dict[str, Any] | None, game_data: GameData, *, now: int
         "command_codes": sorted({_int(row.get("commandCodeId")) for row in _table(data, "userCommandCode")}),
     }
     return snapshot
+
+
+def _gacha_counts(data: dict[str, Any], game_data: GameData) -> list[dict[str, Any]]:
+    """``userGacha`` rows with what the game kept beside each banner's pull counter.
+
+    ``userGacha.createdAt`` is the banner's first summon; the row is never stamped again. The
+    banner's pickup ★5 counter (``userGachaPickupCollateral``, created with the first summon)
+    and its bonus counter (``userGachaExtraCount``, created during the first sitting) are, so
+    the later of their stamps is the last summon the game dated. The counter row also holds
+    how many pickup ★5 came out and how many summons followed the last one.
+    """
+    collateral = [row for row in _table(data, "userGachaPickupCollateral") if _int(row.get("rarity") or 5) == 5]
+    extra = _table(data, "userGachaExtraCount")
+    entries: list[dict[str, Any]] = []
+    for row in _table(data, "userGacha"):
+        gacha_id = _int(row.get("gachaId"))
+        if not gacha_id:
+            continue
+        first = _int(row.get("createdAt"))
+        pickup = next(
+            (
+                entry
+                for entry in collateral
+                if first > 0 and _int(entry.get("createdAt")) > 0 and abs(_int(entry.get("createdAt")) - first) <= PICKUP_ROW_TOLERANCE
+            ),
+            None,
+        )
+        stamps = [
+            _int(entry.get("updatedAt"))
+            for entry in extra
+            if first > 0 and 0 <= _int(entry.get("createdAt")) - first <= EXTRA_ROW_TOLERANCE
+        ]
+        if pickup is not None:
+            stamps.append(_int(pickup.get("updatedAt")))
+        entries.append(
+            {
+                "gacha_id": gacha_id,
+                "num": max(0, _int(row.get("num"))),
+                "created_at": first,
+                "category": banner_category(game_data.banner_by_id(gacha_id), gacha_id),
+                "last_pull_at": max((stamp for stamp in stamps if stamp >= first), default=0),
+                "pickup_get": max(0, _int(pickup.get("getNum"))) if pickup is not None else None,
+                "pickup_lose": max(0, _int(pickup.get("stackLoseNum"))) if pickup is not None else None,
+            }
+        )
+    return sorted(entries, key=lambda entry: (entry["created_at"], entry["gacha_id"]), reverse=True)
 
 
 def _split_cards(
@@ -344,6 +405,9 @@ def _split_cards(
                         "lv": _int(row.get("lv")),
                         "locked": _int(row.get("isLock")) == 1 or _int(row.get("status")) & 1 == 1,
                         "storage": in_storage,
+                        # the first copy's obtain time: copies merged into the card lose theirs
+                        "created_at": _int(row.get("createdAt")),
+                        "limit_count": _int(row.get("limitCount")),
                     }
                 )
             else:

@@ -17,7 +17,12 @@ from tests.framework_stub import ensure_framework_stubs
 ensure_framework_stubs()
 
 from core.account import (  # noqa: E402
+    GACHA_FRIEND,
+    GACHA_PICKUP,
+    GACHA_STORY,
+    GACHA_UNKNOWN,
     clean_master_name,
+    counter_category,
     current_ap,
     decode_toplogin,
     is_toplogin,
@@ -174,15 +179,15 @@ class ParseTests(unittest.TestCase):
         self.assertEqual([(entry["svt_id"], entry["lv"], entry["storage"]) for entry in servants], [(504500, 90, False), (504500, 1, False), (102200, 30, True)])
         top = servants[0]
         self.assertEqual((top["ascension"], top["grail"], top["skills"], top["np"], top["locked"]), (4, 2, [10, 9, 8], 2, True))
-        self.assertEqual(self.snapshot["equips"], [{"svt_id": 9400340, "lv": 20, "locked": False, "storage": False}])
+        self.assertEqual(self.snapshot["equips"], [{"svt_id": 9400340, "lv": 20, "locked": False, "storage": False, "created_at": 0, "limit_count": 0}])
         self.assertEqual(self.snapshot["other_cards"], 1)
 
     def test_gacha_counts_present_box_and_codes(self) -> None:
         self.assertEqual(
             self.snapshot["gacha_counts"],
             [
-                {"gacha_id": HAKUNO_BANNER, "num": 10, "created_at": 1_550_000, "category": "pickup"},
-                {"gacha_id": CASTORIA_BANNER, "num": 330, "created_at": 1_500_000, "category": "pickup"},
+                {"gacha_id": HAKUNO_BANNER, "num": 10, "created_at": 1_550_000, "category": "pickup", "last_pull_at": 0, "pickup_get": None, "pickup_lose": None},
+                {"gacha_id": CASTORIA_BANNER, "num": 330, "created_at": 1_500_000, "category": "pickup", "last_pull_at": 0, "pickup_get": None, "pickup_lose": None},
             ],
         )
         self.assertEqual(
@@ -190,6 +195,37 @@ class ParseTests(unittest.TestCase):
             [{"object_id": 6501, "gift_type": 1, "num": 15}, {"object_id": 4001, "gift_type": 1, "num": 3}],
         )
         self.assertEqual(self.snapshot["command_codes"], [8300010])
+
+    def test_pickup_counter_and_last_summon_join_their_banner(self) -> None:
+        payload = toplogin_payload()
+        replaced = payload["cache"]["replaced"]
+        replaced["userGachaPickupCollateral"] = [
+            # created with the Caster banner's first summon, stamped at its last pickup ★5
+            {"userId": USER_ID, "gachaPickupCollateralGroupId": 1, "type": 1, "rarity": 5, "stackLoseNum": 30, "getNum": 1, "createdAt": 1_500_000, "updatedAt": 1_518_000},
+            # the ★4 pickup counter of another banner is not the ★5 one
+            {"userId": USER_ID, "gachaPickupCollateralGroupId": 2, "type": 1, "rarity": 4, "stackLoseNum": 3, "getNum": 2, "createdAt": 1_550_002, "updatedAt": 1_550_100},
+        ]
+        replaced["userGachaExtraCount"] = [
+            {"userId": USER_ID, "extraGroupId": 1, "count": 4, "createdAt": 1_503_000, "updatedAt": 1_517_000},
+        ]
+        counts = {entry["gacha_id"]: entry for entry in parse_toplogin(payload, self.data)["gacha_counts"]}
+        caster = counts[CASTORIA_BANNER]
+        self.assertEqual((caster["last_pull_at"], caster["pickup_get"], caster["pickup_lose"]), (1_518_000, 1, 30))
+        hakuno = counts[HAKUNO_BANNER]
+        self.assertEqual((hakuno["last_pull_at"], hakuno["pickup_get"], hakuno["pickup_lose"]), (0, None, None))
+
+    def test_gacha_counts_ignores_zero_created_at(self) -> None:
+        payload = toplogin_payload()
+        replaced = payload["cache"]["replaced"]
+        replaced["userGacha"] = [{"userId": USER_ID, "gachaId": CASTORIA_BANNER, "num": 10, "createdAt": 0}]
+        replaced["userGachaPickupCollateral"] = [
+            {"userId": USER_ID, "gachaPickupCollateralGroupId": 1, "type": 1, "rarity": 5, "stackLoseNum": 5, "getNum": 1, "createdAt": 0, "updatedAt": 100},
+        ]
+        replaced["userGachaExtraCount"] = [
+            {"userId": USER_ID, "extraGroupId": 1, "count": 1, "createdAt": 0, "updatedAt": 200},
+        ]
+        counts = parse_toplogin(payload, self.data)["gacha_counts"]
+        self.assertEqual((counts[0]["last_pull_at"], counts[0]["pickup_get"], counts[0]["pickup_lose"]), (0, None, None))
 
     def test_counts_summary(self) -> None:
         counts = summarize_counts(self.snapshot)
@@ -209,6 +245,22 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(minimal["captured_at"], 42)
         self.assertEqual((minimal["friend_point"], minimal["tickets"], minimal["servants"]), (0, 0, []))
         self.assertEqual(minimal["login"], {"seq": 0, "total": 0, "last_at": 0})
+
+
+class CounterCategoryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.data = GameData(make_snapshot())
+
+    def test_a_known_banner_decides_and_an_unknown_one_keeps_what_was_stored(self) -> None:
+        caster = self.data.banner_by_id(CASTORIA_BANNER)
+        self.assertEqual(counter_category({"gacha_id": CASTORIA_BANNER, "category": GACHA_UNKNOWN}, caster), GACHA_PICKUP)
+        self.assertEqual(counter_category({"gacha_id": CASTORIA_BANNER}, caster), GACHA_PICKUP)
+        hakuno = {"gacha_id": HAKUNO_BANNER, "category": GACHA_UNKNOWN}
+        self.assertEqual(counter_category(hakuno, self.data.banner_by_id(HAKUNO_BANNER)), GACHA_PICKUP)
+        # nothing new is known about this one: the sync's own answer stands, else the old id rule
+        self.assertEqual(counter_category({"gacha_id": 999, "category": GACHA_STORY}, None), GACHA_STORY)
+        self.assertEqual(counter_category({"gacha_id": 999}, None), GACHA_UNKNOWN)
+        self.assertEqual(counter_category({"gacha_id": 1}, None), GACHA_FRIEND)
 
 
 class ApTests(unittest.TestCase):

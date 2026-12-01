@@ -77,8 +77,8 @@ def line_chart(
     top edge of the plot.
 
     ``lead`` are coordinates drawn before ``points`` as a thin dashed line with small
-    hollow dots, for a stretch that is estimated rather than recorded. ``split`` is the x
-    where that stretch ends: a thin vertical line marks it.
+    hollow dots, for a stretch that is known per banner rather than per pull. ``split`` is
+    the x where that stretch ends: a thin vertical line marks it.
     """
     left, top = PAD_LEFT, PAD_TOP
     right, bottom = width - PAD_RIGHT, height - PAD_BOTTOM

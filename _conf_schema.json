@@ -4,6 +4,12 @@
     "type": "int",
     "default": 30000
   },
+  "t2i_endpoint": {
+    "description": "t2i 渲染服务地址",
+    "type": "string",
+    "default": "http://127.0.0.1:8999",
+    "hint": "卡片交由本机 AstrBot t2i 服务渲染（需同机部署且具备插件目录读取权限以加载本地字体和缓存图片）；留空使用默认地址"
+  },
   "gamedata_ttl": {
     "description": "游戏数据自动刷新间隔(小时)",
     "type": "int",

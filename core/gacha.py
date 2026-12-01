@@ -976,17 +976,24 @@ def _flatten_groups(items: list[Any], game_data: GameData) -> list[Any]:
 
 
 def match_banner(game_data: GameData, value: Any) -> int:
-    """Resolve a banner id or banner name from an import to a gacha id (``0`` if unknown)."""
+    """Resolve a banner id or banner name from an import to a gacha id (``0`` if unknown).
+
+    A banner answers to the name Atlas Academy carries and to the title the supplement gives it.
+    """
     text = str(value or "").strip()
     if not text:
         return 0
     if text.isdigit():
         return int(text)
     wanted = re.sub(r"\s+", "", text).casefold()
-    exact = [banner for banner in game_data.banners if re.sub(r"\s+", "", banner.name).casefold() == wanted]
+
+    def answers(banner: Any) -> list[str]:
+        return [folded for name in (banner.name, banner.title) if (folded := re.sub(r"\s+", "", name).casefold())]
+
+    exact = [banner for banner in game_data.banners if wanted in answers(banner)]
     if exact:
         return exact[0].gacha_id
-    partial = [banner for banner in game_data.banners if wanted and wanted in re.sub(r"\s+", "", banner.name).casefold()]
+    partial = [banner for banner in game_data.banners if wanted and any(wanted in name for name in answers(banner))]
     if len(partial) == 1:
         return partial[0].gacha_id
     return 0

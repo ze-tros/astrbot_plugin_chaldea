@@ -35,25 +35,26 @@
           <div class="legend">
             <span class="legend-item"><i class="swatch"></i>五星从者累计出率</span>
             <span class="legend-item"><i class="swatch swatch-ref"></i>期望基准 {{ expected }}</span>
-            {% if lead %}<span class="legend-item"><i class="swatch swatch-lead"></i>更早的卡池（每个卡池一个点，出率为估算）</span>{% endif %}
+            {% if lead %}<span class="legend-item"><i class="swatch swatch-lead"></i>更早的卡池（每个卡池一个点，按游戏计数）</span>{% endif %}
           </div>
         </div>
         {{ chartSvg | safe }}
         <p class="hint">
           虚线为期望基准：★5 从者出率 {{ expected }}（游戏内概率公示），即每 100 抽期望出 1 个五星从者；圆点是获得五星从者的那一抽。
-          {%- if clippedPulls %} 开头到第 {{ clippedPulls }} 抽之间的累计出率波动很大，超过纵轴上界 {{ yMax }}% 的部分没有画出。{% endif %}
+          {%- if clippedPulls %} 开头到第 {{ clippedPulls }} 抽之间的累计出率有超过纵轴上界 {{ yMax }}% 的点，超出的部分没有画出。{% endif %}
         </p>
         {% if historyNote %}
         <p class="hint">{{ historyNote }}</p>
         {% endif %}
         {% if lead and lead.biggest %}
         <div class="lead-list">
-          <div class="lead-title">更早的卡池里抽数最多的 {{ lead.biggest | length }} 个 <span class="section-hint">出率为估算</span></div>
+          <div class="lead-title">更早的卡池里抽数最多的 {{ lead.biggest | length }} 个 <span class="section-hint">五星从者按卡池计</span></div>
           {% for row in lead.biggest %}
           <div class="lead-row">
             <span class="lead-num">{{ '{:,}'.format(row.pulls) }} 抽</span>
             <span class="lead-name" title="{{ row.name }}">{{ row.name }}</span>
             {% if row.isBag %}<span class="tag tag-sm tag-unknown">福袋</span>{% endif %}
+            <span class="lead-five">五星从者 {{ row.five }} 个</span>
           </div>
           {% endfor %}
         </div>
@@ -71,7 +72,7 @@
           {% endif %}
           <div class="recent-main">
             <div class="recent-name" title="{{ row.name }}">{{ row.name }}</div>
-            <div class="recent-meta">第 {{ row.pull }} 抽 · {{ row.date }}</div>
+            <div class="recent-meta" title="{{ row.banner }}">{% if row.pull is not none %}第 {{ row.pull }} 抽 · {{ row.date }}{% else %}<i class="infer">卡片记录</i> {{ row.date }} · {{ row.banner }}{% endif %}</div>
           </div>
           <span class="tag tag-sm tag-{{ 'up' if row.tag == 'UP' else 'off' if row.tag == '歪' else 'unknown' }}">{{ row.tag }}</span>
         </div>

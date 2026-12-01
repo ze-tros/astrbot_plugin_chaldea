@@ -48,6 +48,20 @@
   color: var(--muted);
 }
 
+.row-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.row-metrics b {
+  font-weight: 600;
+  color: var(--text);
+}
+
 .flag-open {
   margin-left: 6px;
   padding: 1px 6px;
