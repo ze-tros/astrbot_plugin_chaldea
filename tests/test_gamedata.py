@@ -17,7 +17,6 @@ ensure_framework_stubs()
 from core.gamedata import (  # noqa: E402
     CLASS_LABELS,
     GameData,
-    build_snapshot,
     is_valid_snapshot,
     normalize_class,
     normalize_name,

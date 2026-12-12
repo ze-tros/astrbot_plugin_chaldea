@@ -560,15 +560,16 @@ def _search_items(
     exact = list(by_name.get(normalized, []))
     if exact:
         return exact[:limit]
-    if text.isdigit():
+    if text.isdecimal() and len(text) <= 10:
         wanted = int(text)
         by_no = [item for item in items if item.collection_no == wanted]
         if by_no:
             return by_no[:limit]
-    starts = [item for item in items if normalize_name(item.name).startswith(normalized)]
-    if starts:
-        return starts[:limit]
-    return [item for item in items if normalized in normalize_name(item.name)][:limit]
+    starts, contains = [], []
+    for name, matches in by_name.items():
+        if normalized in name:
+            (starts if name.startswith(normalized) else contains).extend(matches)
+    return (starts or contains)[:limit]
 
 
 class GameData:
@@ -612,6 +613,7 @@ class GameData:
         self._servant_by_id = {item.svt_id: item for item in self.servants}
         self._equip_by_id = {item.svt_id: item for item in self.equips}
         self._item_by_id = {item.svt_id: item for item in self.items}
+        self._banner_by_id = {banner.gacha_id: banner for banner in reversed(self.banners)}
         self._servant_by_name = _group_by_normalized_name(self.servants)
         self._equip_by_name = _group_by_normalized_name(self.equips)
 
@@ -717,11 +719,7 @@ class GameData:
     # ── banners ───────────────────────────────────────────────────────────
 
     def banner_by_id(self, gacha_id: int) -> Banner | None:
-        wanted = int_of(gacha_id)
-        for banner in self.banners:
-            if banner.gacha_id == wanted:
-                return banner
-        return None
+        return self._banner_by_id.get(int_of(gacha_id))
 
     def banners_open_at(self, ts: int) -> list[Banner]:
         """Return stone banners whose window contains ``ts``."""

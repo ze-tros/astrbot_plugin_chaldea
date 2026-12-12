@@ -3,19 +3,19 @@
 The unit tests run on lightweight stubs. This script imports the genuine ``astrbot``
 package, validates metadata and config the way the plugin manager does, registers the
 plugin through the real decorator machinery, drives commands through the real
-``CommandFilter`` and renders cards with Playwright.
+``CommandFilter`` and renders cards with the local t2i service.
 
 The QR login is exercised end to end with the real message classes: a real login QR is
 requested from the biligame SDK (network), turned into a PNG and sent through the OneBot
 code path with a stand-in bot object. Nobody scans it in a smoke test, so the steps after
 the scan (game login, account data, summon history) are fed by scripted stand-ins.
 
-Run it with AstrBot's own Python environment (Chromium is needed for rendering):
+Run it with AstrBot's own Python environment (a local t2i service is needed for rendering):
 
-    python scripts/smoke_real.py [--keep]
+    python scripts/smoke_real.py [--keep] [--skip-live]
 
 Everything is written under a scratch directory (``ASTRBOT_ROOT``), so the running
-bot and its data are never touched. Pass ``--keep`` to keep the rendered cards.
+bot and its data are never touched. Pass ``--keep`` to keep the rendered cards. Use ``--skip-live`` to skip the live QR request.
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ class FakeAuth:
         self.polls += 1
         return ("authorized", AUTH) if self.polls >= 2 else ("waiting_scan", {})
 
-    async def close(self) -> None:
+    async def aclose(self) -> None:
         return None
 
 
@@ -117,7 +117,7 @@ class FakeGameClient:
         self.fetched.append(gacha_id)
         return self.root["cache"]["replaced"]["userGachaDrawHistory"]
 
-    async def close(self) -> None:
+    async def aclose(self) -> None:
         return None
 
 
@@ -148,7 +148,7 @@ async def _run(scratch: Path) -> int:
         "metadata.yaml",
         metadata is not None
         and metadata.name == "astrbot_plugin_chaldea"
-        and str(metadata.version) == "0.6.2"
+        and str(metadata.version) == plugin_main.PLUGIN_VERSION
         and metadata.display_name == "FGO 迦勒底档案室",
         f"{getattr(metadata, 'name', None)} v{getattr(metadata, 'version', None)} astrbot_version={getattr(metadata, 'astrbot_version', None)}",
     )
@@ -302,26 +302,27 @@ async def _run(scratch: Path) -> int:
     check("fgo同步 without account", count == 1 and "还没有绑定 FGO 账号" in text, text[:50])
 
     # 5. a real login QR from the biligame SDK, rendered to PNG with the plugin's own code
-    auth = plugin._get_auth()
-    try:
-        live = await asyncio.wait_for(auth.create_qr(), timeout=40)
-        png = plugin._qr_png(live["url"])
-        check(
-            "live SDK: login QR requested and rendered",
-            bool(live["ticket"]) and png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 1000,
-            f"url={live['url'][:70]}… png={len(png)} bytes",
-        )
-        state, credential = await asyncio.wait_for(auth.poll(live["ticket"]), timeout=40)
-        check(
-            "live SDK: unscanned ticket reports waiting",
-            state in ("waiting_scan", "expired") and not credential,
-            f"state={state}",
-        )
-    except (BiliAuthError, asyncio.TimeoutError) as exc:
-        print(f"[SKIP] live SDK QR check (network): {exc}")
-    finally:
-        await auth.close()
-        plugin._bili_auth = None
+    if "--skip-live" not in sys.argv:
+        auth = plugin._get_auth()
+        try:
+            live = await asyncio.wait_for(auth.create_qr(), timeout=40)
+            png = plugin._qr_png(live["url"])
+            check(
+                "live SDK: login QR requested and rendered",
+                bool(live["ticket"]) and png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 1000,
+                f"png={len(png)} bytes",
+            )
+            state, credential = await asyncio.wait_for(auth.poll(live["ticket"]), timeout=40)
+            check(
+                "live SDK: unscanned ticket reports waiting",
+                state in ("waiting_scan", "expired") and not credential,
+                f"state={state}",
+            )
+        except (BiliAuthError, asyncio.TimeoutError) as exc:
+            print(f"[SKIP] live SDK QR check (network): {exc}")
+        finally:
+            await auth.close()
+            plugin._bili_auth = None
 
     # 6. scan login in a group: QR + warning through the OneBot path, recall after completion
     game = FakeGameClient(_demo_toplogin())
@@ -445,6 +446,7 @@ async def _run(scratch: Path) -> int:
         f"{len(help_ctx['helpGroup'])} groups",
     )
 
+    await card("fgo帮助 2", "fgo删除账号")
     await card("fgo抽卡", "抽卡分析")
     await card("fgo保底", "确定召唤进度")
     await card("fgo记录 5星", "抽卡记录 · 5星")

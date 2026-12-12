@@ -76,6 +76,13 @@ class LineChartTests(unittest.TestCase):
         self.assertIn('<text class="end-label" x="654" y="211.5">0.500%</text>', svg)
         self.assertEqual(chart().count('class="ref"'), 0)
 
+    def test_large_pull_counts_keep_readable_axis_labels_and_the_last_tick(self) -> None:
+        svg = chart(x_max=300_000, x_step=50_000)
+        self.assertEqual(svg.count('text-anchor="middle"'), 4)
+        self.assertIn('>100,000</text>', svg)
+        self.assertIn('>300,000</text>', svg)
+        self.assertNotIn('>250,000</text>', svg)
+
     def test_end_label_keeps_clear_of_the_reference_label(self) -> None:
         above = chart(points=[(1, 0.0), (4, 1.05)], reference=(1.0, "期望 1%"), end_label="1.050%")
         self.assertIn('<text class="end-label" x="654" y="136.0">1.050%</text>', above)

@@ -32,9 +32,9 @@ from core.gamedata import GameData  # noqa: E402
 from tests.fixtures import (  # noqa: E402
     CASTORIA_BANNER,
     CASTORIA_RERUN,
+    DAILY_BANNER,
     DAILY_CLOSE,
     DAILY_OPEN,
-    DAILY_BANNER,
     FILLER_CE,
     FRIEND_BANNER,
     GSSR_BANNER,
@@ -66,6 +66,15 @@ def pull(ts: int, svt_id: int, name: str, rarity: int, n: int = 0, banner_id: in
 class BannerAttributionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.data = GameData(make_snapshot())
+
+    def test_analyzing_twice_does_not_promote_an_inference_to_an_explicit_banner(self) -> None:
+        records = [filler(OPEN_EARLY)]
+        original = dict(records[0])
+        first = analyze(records, self.data)
+        second = analyze(records, self.data)
+        self.assertEqual(records, [original])
+        self.assertEqual(first, second)
+        self.assertTrue(second["target"]["inferred"])
 
     def test_explicit_banner_is_kept_and_fills_the_rest_of_the_sitting(self) -> None:
         assigned = assign_banners(
@@ -100,6 +109,13 @@ class BannerAttributionTests(unittest.TestCase):
         assigned = assign_banners([filler(5_000_000)], self.data)
         self.assertEqual((assigned[0]["banner_id"], assigned[0]["banner_inferred"]), (0, True))
 
+    def test_a_banner_must_cover_the_whole_session_and_be_open_at_the_last_pull(self) -> None:
+        assigned = assign_banners(
+            [filler(OPEN_EARLY), filler(LONG_END - 1), filler(LONG_END),
+             filler(RERUN_OPEN), filler(RERUN_END)], self.data
+        )
+        self.assertEqual([r["banner_id"] for r in assigned], [CASTORIA_BANNER, 0, 0, CASTORIA_RERUN, 0])
+
     def test_sittings_are_split_by_time_gap(self) -> None:
         later = RERUN_OPEN + 100
         assigned = assign_banners([filler(later), filler(OPEN_LATE), filler(OPEN_LATE + 60)], self.data)
@@ -125,6 +141,15 @@ class AnalyzeTests(unittest.TestCase):
             pull(OPEN_EARLY, 102200, "吉尔·德·雷", 3, 7),
             pull(OPEN_EARLY, 100100, "阿尔托莉雅·潘德拉贡〔Saber〕", 5, 8),
         ]
+
+    def test_unmatched_latest_pull_never_breaks_analysis(self) -> None:
+        unmatched = filler(5_000_000)
+        result = analyze([unmatched], self.data)
+        self.assertIsNone(result["target"])
+        self.assertEqual(result["total"], 1)
+        mixed = analyze([*self.records, unmatched], self.data)
+        self.assertEqual(mixed["target"]["banner_id"], CASTORIA_BANNER)
+        self.assertEqual(mixed["total"], len(self.records) + 1)
 
     def test_totals_gaps_and_up_judgement(self) -> None:
         result = analyze(self.records, self.data)

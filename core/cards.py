@@ -17,12 +17,12 @@ from .account import (
     current_ap,
     summarize_counts,
 )
-from .gamedata import GameData, GameItem
 from .analysis import paginate
 from .banner_history import banner_history
 from .fgo_cn import server_label
+from .gamedata import GameData, GameItem
 
-PLUGIN_VERSION = "0.6.2"
+PLUGIN_VERSION = "0.7.0"
 COPYRIGHT_TEXT = "FGO 迦勒底档案室 · 数据来源 Atlas Academy · 仅供学习交流"
 
 SINGLE_PULL_COST = 3
@@ -35,9 +35,9 @@ FRAGMENTS_PER_STONE = 7
 """Saint quartz fragments that make one whole quartz."""
 FRAGMENT_ITEM_IDS = (11, 16)
 CRYSTAL_ITEM_ID = 6999
-BOX_PAGE_SIZE = 30
-INVENTORY_PAGE_SIZE = 40
-GACHA_COUNT_PAGE_SIZE = 15
+BOX_PAGE_SIZE = 8
+INVENTORY_PAGE_SIZE = 16
+GACHA_COUNT_PAGE_SIZE = 6
 
 CLASS_FILTERS: dict[str, str] = {
     "剑": "saber", "剑阶": "saber", "saber": "saber",
@@ -137,26 +137,36 @@ def owner_label(nickname: Any, sender: Any) -> str:
     return f"{name}（{number}）"
 
 
+def split_page(tokens: list[str]) -> tuple[int, list[str]]:
+    """Keep the filter tokens in order and take the last stand-alone number as the page."""
+    page = 1
+    filters = []
+    for raw in tokens:
+        token = str(raw or "").strip()
+        if not token:
+            continue
+        if token.isdecimal():
+            if len(token) <= 9:
+                page = max(1, int(token))
+        else:
+            filters.append(token)
+    return page, filters
+
+
 def parse_box_filters(tokens: list[str]) -> tuple[int | None, str, str, int]:
     """Parse ``fgo从者箱`` arguments into ``(min_rarity, class_key, keyword, page)``."""
     rarity: int | None = None
     class_key = ""
     keyword = ""
-    page = 1
-    for raw in tokens:
-        token = str(raw or "").strip()
-        if not token:
-            continue
+    page, filters = split_page(tokens)
+    for token in filters:
         lowered = token.casefold()
         if lowered in CLASS_FILTERS:
             class_key = CLASS_FILTERS[lowered]
             continue
-        star = _rarity_token(token)
+        star = parse_rarity_token(token)
         if star is not None:
             rarity = star
-            continue
-        if token.isdigit() and int(token) >= 1:
-            page = int(token)
             continue
         keyword = token
     return rarity, class_key, keyword, page
@@ -165,7 +175,7 @@ def parse_box_filters(tokens: list[str]) -> tuple[int | None, str, str, int]:
 _STAR_DIGIT_RE = re.compile(r"^[★☆⋆✦✧](\d{1,2})$|^(\d{1,2})[★☆⋆✦✧]$")
 
 
-def _rarity_token(token: str) -> int | None:
+def parse_rarity_token(token: str) -> int | None:
     """Read ``★★★``, ``★5``, ``5★`` and ``5星`` as a rarity, returning ``None`` for anything else."""
     stars = [ch for ch in token if ch in "★☆⋆✦✧"]
     if stars and all(ch in "★☆⋆✦✧" for ch in token):
@@ -173,7 +183,7 @@ def _rarity_token(token: str) -> int | None:
     match = _STAR_DIGIT_RE.match(token)
     if match:
         return min(5, int(match.group(1) or match.group(2)))
-    if token.endswith("星") and token[:-1].isdigit():
+    if token.endswith("星") and token[:-1].isdecimal() and len(token) <= 3:
         return int(token[:-1])
     return None
 
@@ -182,66 +192,96 @@ def _rarity_token(token: str) -> int | None:
 
 HELP_GROUPS: list[dict[str, Any]] = [
     {
-        "group": "账号（B 站扫码登录，仅国服）",
+        "group": "开始使用",
+        "page": 1,
         "list": [
-            {"title": "fgo登录 [名称] [安卓/苹果]", "desc": "扫码绑定国服账号，自动拉取账号数据与召唤履历"},
-            {"title": "fgo同步", "desc": "重新登录，刷新账号数据与召唤履历"},
-            {"title": "fgo账号", "desc": "查看已绑定的游戏账号"},
-            {"title": "fgo切换账号 <序号>", "desc": "切换当前使用的账号"},
-            {"title": "fgo删除账号 <序号>", "desc": "删除账号档案、登录凭据及其数据"},
-            {"title": "fgo改名 <名称>", "desc": "修改当前账号的备注名"},
-            {"title": "fgo资源 [圣晶石 N] [呼符 N] [圣晶片 N]", "desc": "查看已同步的圣晶石 / 呼符 / 圣晶片与可抽次数"},
+            {"title": "fgo登录 [安卓/苹果]", "desc": "B 站扫码绑定国服账号"},
+            {"title": "fgo同步", "desc": "刷新账号与召唤履历"},
         ],
     },
     {
         "group": "账号信息",
+        "page": 1,
         "list": [
-            {"title": "fgo信息", "desc": "御主等级 / QP / 圣晶石 / 呼符 / AP / 登录"},
-            {"title": "fgo从者箱 [星级] [职阶] [页码]", "desc": "从者等级、再临、技能、宝具"},
-            {"title": "fgo素材", "desc": "持有的养成素材与棋子"},
-            {"title": "fgo卡池统计 [页码] [最多]", "desc": "历年每个卡池各召唤了多少"},
+            {"title": "fgo信息", "desc": "御主资料与可抽次数"},
+            {"title": "fgo从者箱 [星级] [职阶]", "desc": "等级、技能与宝具"},
+            {"title": "fgo素材 [分类]", "desc": "素材与棋子库存"},
+            {"title": "fgo资源", "desc": "圣晶石、呼符与圣晶片"},
         ],
     },
     {
         "group": "抽卡记录",
+        "page": 1,
         "list": [
-            {"title": "fgo导入 <记录>", "desc": "补充导入文本 / JSON 记录，或先发文件再发本指令"},
-            {"title": "fgo抽卡", "desc": "总览 + 各卡池分段 + 确定召唤进度"},
-            {"title": "fgo走势 [本地]", "desc": "累计五星出率折线图，含更早的卡池；加“本地”只看近两个月"},
-            {"title": "fgo保底", "desc": "目标卡池的确定召唤（330 抽）进度"},
-            {"title": "fgo记录 [页码]", "desc": "逐条查看抽卡明细"},
-            {"title": "fgo五星 [页码] [4星]", "desc": "五星持有与历年累计获得、召唤总览"},
-            {"title": "fgo目标 <卡池>", "desc": "指定查看确定召唤进度的卡池"},
-            {"title": "fgo导出 / fgo清空记录", "desc": "导出 JSON 备份 / 清空本地记录"},
+            {"title": "fgo抽卡", "desc": "抽数、五星与保底概览"},
+            {"title": "fgo保底", "desc": "距确定召唤还差几抽"},
+            {"title": "fgo走势 [本地]", "desc": "累计五星出率"},
+            {"title": "fgo记录 [页码] [星级]", "desc": "逐抽明细"},
+            {"title": "fgo五星 [页码] [4星]", "desc": "持有与累计获得"},
+            {"title": "fgo欧非榜", "desc": "群内平均出五星抽数"},
         ],
     },
     {
-        "group": "群聊与工具",
+        "group": "卡池",
+        "page": 1,
         "list": [
-            {"title": "fgo欧非榜", "desc": "本群已有抽卡记录的欧非排行"},
-            {"title": "fgo卡池", "desc": "当前国服进行中的卡池"},
-            {"title": "fgo卡池预告", "desc": "即将开放的卡池"},
-            {"title": "fgo更新数据", "desc": "手动刷新游戏数据"},
-            {"title": "fgo帮助", "desc": "指令总览（直接发 fgo 也可以）"},
+            {"title": "fgo卡池 / fgo卡池预告", "desc": "当前与即将开放的卡池"},
+            {"title": "fgo卡池统计 [最多]", "desc": "历年各池抽数与五星"},
+        ],
+    },
+    {
+        "group": "账号管理",
+        "page": 2,
+        "list": [
+            {"title": "fgo账号", "desc": "查看绑定账号及序号"},
+            {"title": "fgo切换账号 <序号>", "desc": "切换当前账号"},
+            {"title": "fgo改名 <名称>", "desc": "修改账号备注"},
+            {"title": "fgo删除账号 <序号>", "desc": "删除凭据及本地数据"},
+            {"title": "fgo资源 圣晶石 300", "desc": "手动记录资源数量"},
+        ],
+    },
+    {
+        "group": "记录管理",
+        "page": 2,
+        "list": [
+            {"title": "fgo目标 <卡池名或ID>", "desc": "指定保底卡池"},
+            {"title": "fgo导入 <记录>", "desc": "导入文本或文件"},
+            {"title": "fgo导出", "desc": "备份为 JSON"},
+            {"title": "fgo清空记录", "desc": "删除本地抽卡记录"},
+        ],
+    },
+    {
+        "group": "工具",
+        "page": 2,
+        "list": [
+            {"title": "fgo更新数据", "desc": "刷新游戏资料"},
+            {"title": "fgo帮助 [页码]", "desc": "查看指令列表"},
         ],
     },
 ]
 
 
-def build_help_context() -> dict[str, Any]:
+def build_help_context(page: int = 1) -> dict[str, Any]:
+    current = min(2, max(1, page))
     return {
-        "helpCfg": {"title": "FGO 迦勒底档案室", "subTitle": "B 站扫码登录 · 抽卡记录 · 账号信息 · 卡池日程"},
-        "helpGroup": HELP_GROUPS,
+        "helpCfg": {"title": "FGO 迦勒底档案室", "subTitle": "常用查询" if current == 1 else "管理与工具"},
+        "helpGroup": [group for group in HELP_GROUPS if group["page"] == current],
+        "page": current,
+        "pages": 2,
+        "nextLabel": "账号管理与记录导入",
+        "nextTip": "fgo帮助 2" if current == 1 else "",
         "version": PLUGIN_VERSION,
         "copyright": COPYRIGHT_TEXT,
     }
 
 
-def help_text() -> str:
+def help_text(ctx: dict[str, Any] | None = None) -> str:
     lines = ["FGO 迦勒底档案室 指令一览（所有指令以 fgo 开头）"]
-    for group in HELP_GROUPS:
+    for group in ctx["helpGroup"] if ctx else HELP_GROUPS:
         lines.append(f"【{group['group']}】")
         lines.extend(f"  {item['title']}：{item['desc']}" for item in group["list"])
+    if ctx and ctx["nextTip"]:
+        lines.append(f"{ctx['nextLabel']} {ctx['nextTip']}")
     lines.append(COPYRIGHT_TEXT)
     return "\n".join(lines)
 
@@ -306,7 +346,7 @@ def parse_resource_args(tokens: list[str]) -> dict[str, int]:
     for index, token in enumerate(tokens[:-1]):
         key = RESOURCE_LABELS.get(token)
         value = tokens[index + 1]
-        if key and value.isdigit():
+        if key and value.isdecimal() and len(value) <= 12:
             patch[key] = int(value)
     return patch
 
@@ -453,6 +493,7 @@ def build_account_context(
             {"label": "AP", "value": f"{ap_now}/{master.get('act_max') or 0}", "sub": ap_sub, "tone": "ap"},
             {"label": "魔力", "value": fmt_num(master.get("mana")), "sub": f"代价上限 {master.get('cost_max') or 0}", "tone": "plain"},
         ],
+        "manual": view["source"] == "manual",
         "pullEstimate": f"约 {pulls_est} 抽",
         "pullEstimateNote": f"按十一连 {ELEVEN_PULL_COST} 石、单抽 {SINGLE_PULL_COST} 石估算"
         + (f"，圣晶片 {FRAGMENTS_PER_STONE} 个折 1 石" if fragments and not manual_stone else "")
@@ -545,6 +586,8 @@ def build_box_context(
     if keyword:
         filters.append(f"“{keyword}”")
     five = sum(1 for row in rows if row["rarity"] == 5)
+    args = [f"{min_rarity}星" if min_rarity is not None else "", class_key, keyword, str(current + 1)]
+    next_cmd = "fgo从者箱 " + " ".join(arg for arg in args if arg)
     return {
         "title": "从者箱",
         "subtitle": " · ".join(filters) if filters else "全部从者",
@@ -554,7 +597,7 @@ def build_box_context(
         "pages": pages,
         "rows": slice_rows,
         "capturedAt": fmt_ts(snapshot.get("captured_at")),
-        "nextTip": f"fgo从者箱 {current + 1}" if current < pages else "",
+        "nextTip": next_cmd if current < pages else "",
         "copyright": COPYRIGHT_TEXT,
     }
 
@@ -644,7 +687,7 @@ def build_inventory_context(
         "pages": pages,
         "rows": slice_rows,
         "capturedAt": fmt_ts(snapshot.get("captured_at")),
-        "nextTip": f"fgo素材 {wanted} {current + 1}" if current < pages else "",
+        "nextTip": f"fgo素材 {CATEGORY_LABELS[wanted]} {current + 1}" if current < pages else "",
         "copyright": COPYRIGHT_TEXT,
     }
 
@@ -655,6 +698,8 @@ def inventory_text(ctx: dict[str, Any]) -> str:
     tabs = " / ".join(f"{tab['label']}({tab['count']})" for tab in ctx["tabs"])
     if tabs:
         lines.append(f"分类：{tabs} · 切换：fgo素材 <分类>")
+    if ctx["nextTip"]:
+        lines.append(f"下一页：{ctx['nextTip']}")
     return "\n".join(lines)
 
 
@@ -699,6 +744,7 @@ def build_gacha_counts_context(
                 "name": banner.display_name if banner else f"卡池 {gacha_id}",
                 "num": int(entry.get("num") or 0),
                 "recordedAt": fmt_ts(entry.get("created_at"), "%Y-%m-%d"),
+                "openedAt": fmt_ts(stamp, "%Y-%m-%d"),
                 "featured": featured[:3],
                 "open": bool(banner and banner.is_open_at(time.time())),
                 "category": category,

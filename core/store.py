@@ -8,13 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import json
-import os
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
-from astrbot.api import logger
+from .storage import StorageError, read_json, write_json_private
 
 PLUGIN_DIR_NAME = "astrbot_plugin_chaldea"
 ACCOUNT_REGION = "cn"
@@ -71,6 +70,7 @@ def _normalize_account(entry: dict[str, Any], now: int) -> dict[str, Any]:
     server = str(entry.get("server") or "").casefold()
     return {
         "key": str(entry.get("key") or ""),
+        "profile_id": str(entry.get("profile_id") or ""),
         "name": str(entry.get("name") or ""),
         "server": server if server in SERVERS else "",
         "uid": _text(entry.get("uid"), MAX_UID_LENGTH),
@@ -120,34 +120,29 @@ class Store:
             self.path = default_store_path()
         return self.path
 
-    def _read(self) -> dict[str, Any]:
+    def _read(self, *, strict: bool = True) -> dict[str, Any]:
         path = self._resolve_path()
-        if not path.exists():
-            return _empty()
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            logger.warning("读取账号存储文件 %s 失败 (%s)，已回退为空", path, exc)
-            return _empty()
-        if not isinstance(data, dict) or not isinstance(data.get("users"), dict):
+        data = read_json(path, field="users", strict=strict)
+        if data is None:
             return _empty()
         now = int(time.time())
         users: dict[str, Any] = {}
         for key, user in data["users"].items():
-            if isinstance(user, dict):
+            if not isinstance(user, dict):
+                raise StorageError(path.name)
+            accounts = user.get("accounts", [])
+            if not isinstance(accounts, list) or any(
+                not isinstance(entry, dict) or not entry.get("key") for entry in accounts
+            ):
+                raise StorageError(path.name)
+            try:
                 users[str(key)] = _normalize_user(user, now)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise StorageError(path.name) from exc
         return {"users": users}
 
     def _write(self, data: dict[str, Any]) -> None:
-        path = self._resolve_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        payload = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        write_json_private(self._resolve_path(), data, pretty=True)
 
     @staticmethod
     def _touch(user: dict[str, Any]) -> None:
@@ -155,12 +150,12 @@ class Store:
 
     async def get_user(self, user_key: str) -> dict[str, Any] | None:
         async with self._lock:
-            user = self._read()["users"].get(str(user_key))
+            user = self._read(strict=False)["users"].get(str(user_key))
             return copy.deepcopy(user) if isinstance(user, dict) else None
 
     async def all_users(self) -> dict[str, Any]:
         async with self._lock:
-            return copy.deepcopy(self._read()["users"])
+            return copy.deepcopy(self._read(strict=False)["users"])
 
     @staticmethod
     def find_bound(user: dict[str, Any] | None, bili_uid: Any, server: Any) -> dict[str, Any] | None:
@@ -226,6 +221,8 @@ class Store:
             account = _normalize_account(
                 {
                     "key": key,
+                    # Slot keys are reused after deletion, even within the same second.
+                    "profile_id": uuid.uuid4().hex,
                     "name": _text(name, MAX_NAME_LENGTH),
                     "server": server,
                     "uid": _text(uid, MAX_UID_LENGTH),

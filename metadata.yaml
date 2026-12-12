@@ -15,7 +15,7 @@ desc: |-
 
   所有指令以 `fgo` 开头。渲染不可用时自动降级为文本。
 short_desc: FGO 国服 B 站扫码登录、抽卡记录分析、账号信息查询与卡池日程
-version: "0.6.2"
+version: "0.7.0"
 author: zetros
 astrbot_version: ">=4.16,<5"
 support_platforms:

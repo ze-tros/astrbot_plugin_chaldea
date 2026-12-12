@@ -1,138 +1,58 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-
-<head>
-  <meta charset="UTF-8">
-  <title>{{ title }}</title>
-  <link rel="stylesheet" href="{{ pluResPath }}common/base.css">
-  <link rel="stylesheet" href="{{ pluResPath }}gacha/analysis.css">
-</head>
-
-<body>
-  <div class="card analysis">
-    <header class="top">
-      <div>
-        <h1 class="title">{{ title }} <span class="account">{{ accountName }}</span></h1>
-        <p class="subtitle">{{ subtitle }}{% if range %} · {{ range }}{% endif %}</p>
-      </div>
-      <span class="badge">{{ luck }}</span>
-    </header>
-
-    <div class="stats stats-5">
-      {% for stat in stats %}
-      <div class="stat {{ 'stat-gold' if loop.first }}">
-        <span class="stat-label">{{ stat.label }}</span>
-        <span class="stat-value">{{ stat.value }}</span>
-        {% if stat.sub %}<span class="stat-sub">{{ stat.sub }}</span>{% endif %}
-      </div>
-      {% endfor %}
-    </div>
-
-    {% if historyNote %}
-    <p class="muted note">{{ historyNote }}</p>
-    {% endif %}
-
-    <div class="two-col">
-      <section class="section">
-        <h2 class="section-title">确定召唤 · {{ target.bannerName or '未指定目标卡池' }}</h2>
-        {% if target.note %}<p class="muted note">{{ target.note }}</p>{% endif %}
-        {% if target.targets %}
-        <div class="pity-targets">
-          {% for row in target.targets %}
-          <div class="pity-target {{ 'is-got' if row.obtained }}">
-            {% if row.face %}
-            <img class="face face-sm" src="{{ row.face }}" alt="" onerror="this.style.visibility='hidden'">
-            {% endif %}
-            <div class="pity-target-main">
-              <div class="pity-name" title="{{ row.name }}">{{ row.name }}</div>
-              <div class="{{ 'got' if row.obtained else 'muted' }}">{{ '已获得 ×' ~ row.copies if row.obtained else '未获得' }}</div>
-            </div>
-          </div>
-          {% endfor %}
-        </div>
-        <div class="bar bar-lg">
-          <div class="bar-inner {{ 'bar-inner-hot' if target.percent >= 60 }}" style="width: {{ target.percent }}%;"></div>
-          <span class="bar-text">本轮已召唤 {{ target.counter }} / {{ target.threshold }} 次 · 距确定召唤还差 {{ target.toPity }} 抽</span>
-        </div>
-        <p class="hint">
-          本卡池累计 {{ target.pulled }} 抽{% if target.gamePulls is not none and not target.fromGame %} · 游戏内统计 {{ target.gamePulls }} 抽{% endif %}
-          {%- if target.fromGame %} · 已召唤与已垫为游戏内计数{% endif %}
-          {%- if not target.complete %} · 本地记录不全，进度可能偏小{% endif %}
-          {%- if target.daily %} · 日替卡池每日 0:00 重新计数{% endif %}
-        </p>
-        {% if target.lastUpPull %}
-        <p class="hint">最后一次获得 UP：第 {{ target.lastUpPull }} 抽（{{ '确定召唤' if target.lastUpGuaranteed else '游戏内计数' }}）</p>
-        {% endif %}
-        {% if target.resets %}
-        <div class="pity-resets">
-          {% for reset in target.resets %}<span class="reset-chip">第 {{ reset.at }} 抽获得 {{ reset.name }}，重新计数</span>{% endfor %}
-        </div>
-        {% endif %}
-        {% else %}
-        <p class="muted">该卡池没有标注 UP 五星从者，不适用确定召唤。</p>
-        {% endif %}
-        <p class="hint">329 次内未获得 UP ★5 时第 330 次必得；获得后重新计数；次数不继承到其他卡池；＋1 额外召唤同样计数。</p>
-      </section>
-
-      <section class="section">
-        <h2 class="section-title">最近出金 <span class="section-hint">N 抽 = 本卡池内距上个五星</span></h2>
-        {% for row in fiveHistory %}
-        <div class="hist-row">
-          <span class="hist-gap">{{ row.gap }}抽</span>
-          <span class="hist-main">
-            <span class="hist-name">{{ row.name }}</span>
-            <span class="hist-banner" title="{{ row.bannerName }}">{{ row.bannerName }}</span>
-          </span>
-          <span class="tag tag-sm tag-{{ 'up' if row.tag == 'UP' else 'off' if row.tag == '歪' else 'unknown' }}">{{ row.tag }}</span>
-          <span class="hist-date">{{ row.date }}</span>
-        </div>
-        {% else %}
-        <p class="muted">还没有五星从者记录。</p>
-        {% endfor %}
-      </section>
-    </div>
-
-    <section class="section">
-      <h2 class="section-title">卡池分段 <span class="muted">共 {{ bannerCount }} 个</span></h2>
-      <div class="banners">
-        {% for row in bannerRows %}
-        <div class="banner">
-          <div class="banner-head">
-            <span class="banner-name" title="{{ row.name }}">{{ row.name }}</span>
-            {% if row.inferred %}<span class="infer">推断卡池</span>{% endif %}
-            <span class="muted banner-period">{{ row.period }}</span>
-          </div>
-          <div class="banner-metrics">
-            <span><b>{{ row.total }}</b> 抽{% if row.gamePulls is not none and row.gamePulls > row.total %}（游戏计数 <b>{{ row.gamePulls }}</b>）{% endif %}</span>
-            <span>五星 <b>{{ row.five }}</b>{% if row.earlierFive %}（更早 <b>{{ row.earlierFive }}</b>）{% endif %}</span>
-            <span>UP <b>{{ row.upFive }}</b> / 歪 <b>{{ row.offFive }}</b></span>
-            {% if row.fourUp %}<span>四星UP <b>{{ row.fourUp }}</b></span>{% endif %}
-            <span>距上个五星 <b>{{ row.streak }}</b> 抽</span>
-            {% if row.avg is not none %}<span>平均 <b>{{ row.avg }}</b> 抽出五星</span>{% endif %}
-            {% if row.hasPity %}<span>确定召唤还差 <b>{{ row.toPity }}</b> 抽{% if row.pityFromGame %}（游戏内计数）{% endif %}</span>{% endif %}
-            {% if row.lastUpPull %}<span>最后一次 UP 第 <b>{{ row.lastUpPull }}</b> 抽{% if row.lastUpGuaranteed %}（确定召唤）{% endif %}</span>{% endif %}
-          </div>
-          {% if row.fiveRows %}
-          <div class="five-chips">
-            {% for item in row.fiveRows %}
-            <span class="five-chip">{{ item.name }}<em>{{ item.gap }}抽</em><i class="tag tag-sm tag-{{ 'up' if item.tag == 'UP' else 'off' if item.tag == '歪' else 'unknown' }}">{{ item.tag }}</i></span>
-            {% endfor %}
-          </div>
-          {% endif %}
-        </div>
-        {% endfor %}
-      </div>
-    </section>
-
-    {% if dataNote %}
-    <p class="data-note">{{ dataNote }}</p>
-    {% endif %}
-
-    <footer class="foot">
-      <span>生成 {{ generatedAt }}</span>
-      <span>{{ copyright }}</span>
-    </footer>
+{% extends "common/card.html" %}
+{% from "common/ui.html" import banner_title, metric, progress, tag, warning %}
+{% block hero %}
+<div class="metrics hero">
+  {{ metric('累计抽数', stats[0].value) }}
+  {{ metric('五星从者', stats[1].value) }}
+  {{ metric('平均出五星', stats[2].value) }}
+</div>
+<p class="meta">{{ stats[0].sub or '仅统计本地记录' }}</p>
+{% endblock %}
+{% block content %}
+<section>
+  <div class="spread">
+    <span>UP / 歪　{{ stats[4].value }}</span>
+    <span class="muted">{{ stats[4].sub }}</span>
+    <span class="teal">{{ luck }}</span>
   </div>
-</body>
-
-</html>
+  {% if staleHistory %}<p class="warning">旧快照可能缺少卡池信息，请发送 fgo同步。</p>{% endif %}
+</section>
+{% if target.targets %}
+<section>
+  <h2 class="spread">确定召唤 <span class="teal">还差 {{ target.toPity }} 抽</span></h2>
+  <p class="balanced">{{ banner_title(target.bannerName) }}</p>
+  {{ progress(target.percent) }}
+  <div class="spread muted">
+    <span>已垫 {{ target.counter }} / {{ target.threshold }} 抽</span>
+    <span>{{ '游戏计数' if target.fromGame else '本地记录' }}</span>
+  </div>
+  {{ warning(not target.complete, target.daily, target.inferred) }}
+</section>
+{% endif %}
+<section>
+  <h2>最近的五星从者</h2>
+  {% for row in fiveHistory[:4] %}
+  <div class="row line">
+    <span class="muted fixed">{{ row.date[3:] }}</span>
+    <span class="grow">{{ row.name }}</span>
+    {{ tag(row.tag) }}
+    <b class="teal fixed">{{ row.gap }} 抽</b>
+  </div>
+  {% else %}<p class="muted">本地暂无五星从者记录</p>{% endfor %}
+  {% if fiveHistory %}<p class="note">抽数从同池上一个五星从者后算起。</p>{% endif %}
+  {% if dataNote %}<p class="warning">{{ dataNote }}</p>{% endif %}
+</section>
+{% if hasCounters %}
+<section class="spread muted">各池明细 <b class="teal">fgo卡池统计</b></section>
+{% elif bannerRows %}
+<section>
+  <h2>最近抽取的卡池</h2>
+  {% for row in bannerRows[:3] %}
+  <div class="row">
+    {{ banner_title(row.name) }}{% if row.inferred %}（推断）{% endif %}
+    <div class="muted">{{ row.total }} 抽 · 五星从者 {{ row.five }} 位</div>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+{% endblock %}

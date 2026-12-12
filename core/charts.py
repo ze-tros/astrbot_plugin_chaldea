@@ -94,12 +94,19 @@ def line_chart(
         return f"{across(x):.1f},{along(y):.1f}"
 
     parts: list[str] = []
-    for index in range(int(round(y_max / y_step)) + 1):
+    for index in range(round(y_max / y_step) + 1):
         value = index * y_step
         y = along(value)
         parts.append(f'<line class="grid" x1="{left}" y1="{y:.1f}" x2="{right}" y2="{y:.1f}"/>')
         parts.append(f'<text class="tick" x="{left - 8}" y="{y + 4:.1f}" text-anchor="end">{fmt_tick(value)}</text>')
-    for index in range(int(round(x_max / x_step)) + 1):
+    intervals = round(x_max / x_step)
+    # At the card's 28px type size, a five-digit count plus its thousands separator
+    # fills a 100-unit interval. Thin labels only, keeping the plot and both ends fixed.
+    label_width = len(fmt_tick(x_max)) * 17 + 12
+    stride = max(1, math.ceil(label_width * intervals / plot_w))
+    for index in range(intervals + 1):
+        if 0 < index < intervals and (index % stride or intervals - index < stride):
+            continue
         value = index * x_step
         parts.append(f'<text class="tick" x="{across(value):.1f}" y="{bottom + 19}" text-anchor="middle">{fmt_tick(value)}</text>')
     if y_title:

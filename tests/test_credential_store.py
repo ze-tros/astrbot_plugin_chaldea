@@ -42,7 +42,7 @@ class BuildCredentialTests(unittest.TestCase):
     def test_missing_or_invalid_device_id_is_replaced(self) -> None:
         self.assertEqual(len(new_device_id()), 32)
         self.assertNotEqual(new_device_id(), new_device_id())
-        for device_id in ("", None, "short", "z" * 32):
+        for device_id in ("", None, "short", "z" * 32, "f" * 33):
             with self.subTest(device_id=device_id):
                 self.assertRegex(build_credential({"uid": "1", "access_key": "k"}, server="ios", device_id=device_id or "")["device_id"], r"^[0-9a-f]{32}$")
         self.assertEqual(build_credential({"uid": "1", "access_key": "k"}, server="ios", device_id="f" * 32)["device_id"], "f" * 32)
@@ -52,6 +52,8 @@ class BuildCredentialTests(unittest.TestCase):
         for auth, server in (
             ({}, "android"),
             ({"uid": "abc", "access_key": "k"}, "android"),
+            ({"uid": "42abc", "access_key": "k"}, "android"),
+            ({"uid": "4" * 33, "access_key": "k"}, "android"),
             ({"uid": "42"}, "android"),
             ({"uid": "42", "access_key": ""}, "android"),
             ({"uid": "42", "access_key": "x" * 5000}, "android"),
@@ -75,7 +77,7 @@ class CredentialStoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_round_trip_find_touch_and_delete(self) -> None:
         self.assertIsNone(await self.store.get("u1", "cn:a1"))
         first = await self.store.put("u1", "cn:a1", build_credential({"uid": "42", "access_key": "k1", "uname": "名字"}, server="android", device_id="f" * 32, bound_at=9))
-        second = await self.store.put("u1", "cn:a2", build_credential({"uid": "42", "access_key": "k1"}, server="ios", device_id="f" * 32))
+        await self.store.put("u1", "cn:a2", build_credential({"uid": "42", "access_key": "k1"}, server="ios", device_id="f" * 32))
         third = await self.store.put("u2", "cn:a1", build_credential({"uid": "42", "access_key": "k2"}, server="android"))
 
         loaded = await self.store.get("u1", "cn:a1")
@@ -142,12 +144,19 @@ class CredentialStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.store.get("u1", "cn:a1"))
         path = self.store._path("u1")
         path.parent.mkdir(parents=True, exist_ok=True)
-        for content in ("{not json", "[]", '{"items": []}', '{"items": null}'):
+        for content in (
+            "{not json", "[]", '{"items": []}', '{"items": null}',
+            '{"items": {"cn:a1": {"uid": "7", "access_key": "k", "bound_at": "broken"}}}',
+        ):
             path.write_text(content, encoding="utf-8")
             with self.subTest(content=content):
                 self.assertIsNone(await self.store.get("u1", "cn:a1"))
                 self.assertIsNone(await self.store.find("u1", "1", "android"))
-                self.assertFalse(await self.store.delete("u1", "cn:a1"))
+                with self.assertRaises(OSError):
+                    await self.store.delete("u1", "cn:a1")
+                with self.assertRaises(OSError):
+                    await self.store.put("u1", "cn:a2", {"uid": "2", "access_key": "k", "server": "ios"})
+                self.assertEqual(path.read_text(), content)
 
 
 if __name__ == "__main__":

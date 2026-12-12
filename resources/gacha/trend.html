@@ -1,96 +1,32 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-
-<head>
-  <meta charset="UTF-8">
-  <title>{{ title }}</title>
-  <link rel="stylesheet" href="{{ pluResPath }}common/base.css">
-  <link rel="stylesheet" href="{{ pluResPath }}gacha/trend.css">
-</head>
-
-<body>
-  <div class="card trend">
-    <header class="top">
-      <div>
-        <h1 class="title">{{ title }} <span class="account">{{ accountName }}</span></h1>
-        <p class="subtitle">{{ subtitle }}{% if range %} · 本地记录 {{ range }}{% endif %}</p>
-      </div>
-      <span class="badge">{{ luck }}</span>
-    </header>
-
-    <div class="stats stats-3">
-      {% for stat in stats %}
-      <div class="stat {{ 'stat-gold' if loop.first }}">
-        <span class="stat-label">{{ stat.label }}</span>
-        <span class="stat-value">{{ stat.value }}</span>
-        {% if stat.sub %}<span class="stat-sub">{{ stat.sub }}</span>{% endif %}
-      </div>
-      {% endfor %}
-    </div>
-
-    <div class="trend-grid">
-      <section class="section">
-        <div class="chart-head">
-          <h2 class="section-title">累计出率折线</h2>
-          <div class="legend">
-            <span class="legend-item"><i class="swatch"></i>五星从者累计出率</span>
-            <span class="legend-item"><i class="swatch swatch-ref"></i>期望基准 {{ expected }}</span>
-            {% if lead %}<span class="legend-item"><i class="swatch swatch-lead"></i>更早的卡池（每个卡池一个点，按游戏计数）</span>{% endif %}
-          </div>
-        </div>
-        {{ chartSvg | safe }}
-        <p class="hint">
-          虚线为期望基准：★5 从者出率 {{ expected }}（游戏内概率公示），即每 100 抽期望出 1 个五星从者；圆点是获得五星从者的那一抽。
-          {%- if clippedPulls %} 开头到第 {{ clippedPulls }} 抽之间的累计出率有超过纵轴上界 {{ yMax }}% 的点，超出的部分没有画出。{% endif %}
-        </p>
-        {% if historyNote %}
-        <p class="hint">{{ historyNote }}</p>
-        {% endif %}
-        {% if lead and lead.biggest %}
-        <div class="lead-list">
-          <div class="lead-title">更早的卡池里抽数最多的 {{ lead.biggest | length }} 个 <span class="section-hint">五星从者按卡池计</span></div>
-          {% for row in lead.biggest %}
-          <div class="lead-row">
-            <span class="lead-num">{{ '{:,}'.format(row.pulls) }} 抽</span>
-            <span class="lead-name" title="{{ row.name }}">{{ row.name }}</span>
-            {% if row.isBag %}<span class="tag tag-sm tag-unknown">福袋</span>{% endif %}
-            <span class="lead-five">五星从者 {{ row.five }} 个</span>
-          </div>
-          {% endfor %}
-        </div>
-        {% endif %}
-      </section>
-
-      <section class="section">
-        <h2 class="section-title">最近五星 <span class="section-hint">第 N 抽 = 累计到第几抽时获得</span></h2>
-        {% for row in recentFives %}
-        <div class="recent-row">
-          {% if row.face %}
-          <img class="face face-sm rarity-5" src="{{ row.face }}" alt="" onerror="this.style.visibility='hidden'">
-          {% else %}
-          <div class="face face-sm rarity-5"></div>
-          {% endif %}
-          <div class="recent-main">
-            <div class="recent-name" title="{{ row.name }}">{{ row.name }}</div>
-            <div class="recent-meta" title="{{ row.banner }}">{% if row.pull is not none %}第 {{ row.pull }} 抽 · {{ row.date }}{% else %}<i class="infer">卡片记录</i> {{ row.date }} · {{ row.banner }}{% endif %}</div>
-          </div>
-          <span class="tag tag-sm tag-{{ 'up' if row.tag == 'UP' else 'off' if row.tag == '歪' else 'unknown' }}">{{ row.tag }}</span>
-        </div>
-        {% else %}
-        <p class="muted">记录里还没有五星从者。</p>
-        {% endfor %}
-      </section>
-    </div>
-
-    {% if dataNote %}
-    <p class="data-note">{{ dataNote }}</p>
-    {% endif %}
-
-    <footer class="foot">
-      <span>生成 {{ generatedAt }}</span>
-      <span>{{ copyright }}</span>
-    </footer>
+{% extends "common/card.html" %}
+{% from "common/ui.html" import metric %}
+{% block styles %}<link rel="stylesheet" href="{{ pluResPath }}gacha/trend.css">{% endblock %}
+{% block hero %}
+<div class="hero">
+  <div class="spread">累计五星从者出率 <b class="big">{{ stats[0].value }}</b></div>
+  <p class="meta">{{ stats[0].sub }}</p>
+</div>
+{% endblock %}
+{% block content %}
+<section>
+  <div class="metrics">
+    {{ metric('累计抽数', stats[1].value) }}
+    {{ metric('五星从者', stats[2].value) }}
   </div>
-</body>
-
-</html>
+  <p class="note">{{ stats[1].sub }}</p>
+</section>
+<section>
+  <div class="spread muted">
+    <span>出率（%）</span><span class="baseline">期望 {{ expected }}</span>
+  </div>
+  {{ chartSvg | safe }}
+  <div class="legend muted">
+    {% if lead %}<span class="history">早期 {{ '{:,}'.format(lead.pulls) }} 抽</span>{% endif %}
+    {% if localPulls %}<span>本地 {{ '{:,}'.format(localPulls) }} 抽</span>{% endif %}
+  </div>
+  {% if lead and lead.unattributed %}<p class="note">未归属的 {{ lead.unattributed }} 张五星计入起点，早期出率偏高。</p>{% endif %}
+  {% if clippedPulls %}<p class="note">超出 {{ yMax }}% 的部分未显示。</p>{% endif %}
+  {% if staleHistory %}<p class="warning">旧快照可能缺少卡池信息，请发送 fgo同步。</p>{% endif %}
+  {% if dataNote %}<p class="warning">{{ dataNote }}</p>{% endif %}
+</section>
+{% endblock %}

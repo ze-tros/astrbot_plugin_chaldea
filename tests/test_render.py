@@ -52,6 +52,7 @@ class RendererTests(unittest.IsolatedAsyncioTestCase):
                 out = await renderer.render_html("card.html", {"msg": "hello"}, viewport_width=800)
                 self.assertIsNotNone(out)
                 self.assertTrue(out.is_file())
+                self.assertEqual(out.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(out.suffix, ".jpg")
                 self.assertEqual(seen[0]["url"], "http://t2i.local/text2img/generate")
                 self.assertIn("<div>hello</div>", seen[0]["body"]["html"])

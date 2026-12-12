@@ -7,6 +7,7 @@ import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -193,6 +194,16 @@ class TextImportTests(unittest.TestCase):
     def setUp(self) -> None:
         self.data = make_data()
 
+    def test_repeated_lines_obey_expanded_record_limit(self) -> None:
+        with patch("core.gacha.MAX_IMPORT_RECORDS", 3):
+            for result in (
+                parse_record_lines("万华镜 x10", self.data, now=1),
+                parse_import_payload(["万华镜 x2", "万华镜 x10"], self.data, now=1),
+            ):
+                self.assertEqual(len(result.records), 3)
+                self.assertEqual(result.untimed, 3)
+                self.assertIn("截断", result.errors[0])
+
     def test_sticky_time_and_banner_with_counts(self) -> None:
         text = "\n".join(
             [
@@ -307,7 +318,7 @@ class JsonImportTests(unittest.TestCase):
 
     def test_export_round_trip_keeps_dedup_keys(self) -> None:
         original = parse_record_lines(
-            f"2026-11-24 21:30 @5001\n★5 阿尔托莉雅·卡斯特\n★5 万华镜 x2\n★3 顽强",
+            "2026-11-24 21:30 @5001\n★5 阿尔托莉雅·卡斯特\n★5 万华镜 x2\n★3 顽强",
             self.data,
             now=NOW,
         ).records
@@ -322,6 +333,12 @@ class JsonImportTests(unittest.TestCase):
             sorted(record_dedup_key(r) for r in original),
         )
         self.assertEqual(again.untimed, 0)
+
+    def test_export_round_trip_preserves_estimated_timestamps(self) -> None:
+        parsed = parse_record_lines("万华镜\n2026-11-23 顽强\n★5 万华镜", self.data, now=NOW)
+        again = parse_import_payload(export_payload(None, parsed.records), self.data, now=NOW + 100)
+        self.assertEqual(again.untimed, 3)
+        self.assertEqual([r["ts"] for r in again.records], [r["ts"] for r in parsed.records])
 
 
 def draw_log_payload() -> dict:

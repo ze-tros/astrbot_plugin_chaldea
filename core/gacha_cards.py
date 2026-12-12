@@ -19,11 +19,12 @@ from .banner_history import banner_history
 from .cards import COPYRIGHT_TEXT, fmt_duration, fmt_num, fmt_ts
 from .charts import count_ceiling, fmt_tick, line_chart, nice_ceiling
 from .fgo_cn import server_label
-from .gacha import KIND_SERVANT
+from .gacha import KIND_EQUIP, KIND_SERVANT
 from .gamedata import GameData
 
-RECORD_PAGE_SIZE = 20
-BANNER_PAGE_SIZE = 8
+RECORD_PAGE_SIZE = 10
+BANNER_PAGE_SIZE = 6
+BOARD_PAGE_SIZE = 10
 TREND_RECENT = 7
 """★5 servants listed next to the rate curve."""
 TREND_CHECKPOINTS = 8
@@ -87,6 +88,7 @@ def pity_block(
         "bannerName": target.get("banner_name") or "",
         "bannerId": banner_id,
         "daily": bool(target.get("daily")),
+        "inferred": bool(target.get("inferred")),
         "targets": targets,
         "pulled": pulled,
         "counter": counter,
@@ -285,6 +287,8 @@ def build_analysis_context(
             else ""
         ),
         "bannerRows": banner_rows,
+        "hasCounters": bool((snapshot or {}).get("gacha_counts")),
+        "staleHistory": bool(history and history["stale"]),
         "bannerCount": len(result["banners"]),
         "historyNote": history_note,
         "target": target,
@@ -563,6 +567,7 @@ def build_trend_context(
             else ""
         ),
         "chartSvg": chart,
+        "staleHistory": bool(history and history["stale"]),
         "expected": f"{fmt_tick(expected)}%",
         "yMax": fmt_tick(y_max),
         # last pull before which some points lie above the axis; 0 when every point is drawn
@@ -685,6 +690,7 @@ def build_record_context(
                     "rarity": int(record.get("rarity") or 0),
                     "stars": rarity_stars(record.get("rarity")),
                     "isServant": is_servant,
+                    "typeLabel": "从者" if is_servant else "礼装" if record.get("kind") == KIND_EQUIP else "未知",
                     "face": item.face if item is not None else "",
                     "bannerName": banner.display_name if banner else "常驻 / 未标注",
                     "showBanner": False,
@@ -699,13 +705,7 @@ def build_record_context(
     if rarity is not None:
         entries = [entry for entry in entries if entry[2]["rarity"] == rarity]
     entries.sort(key=lambda entry: (-entry[0], entry[1]))
-    for index, (stamp, kind, row) in enumerate(entries):
-        if kind:
-            continue
-        # the banner is named once per summon; a restored row in between does not break that
-        prior = entries[index - 1] if index else None
-        row["showBanner"] = prior is None or prior[0] != stamp or prior[1] == 1
-    slice_rows, current, pages = paginate(entries, page, page_size)
+    slice_rows, current, pages = _record_page(entries, page, page_size)
     next_cmd = f"fgo记录 {current + 1}" + (f" {rarity}星" if rarity is not None else "")
     return {
         "title": "抽卡记录" + (f" · {rarity}星" if rarity is not None else ""),
@@ -719,6 +719,30 @@ def build_record_context(
         "generatedAt": fmt_ts(time.time()),
         "copyright": COPYRIGHT_TEXT,
     }
+
+
+def _record_page(
+    entries: list[tuple[int, int, dict[str, Any]]], page: int, page_size: int,
+) -> tuple[list[tuple[int, int, dict[str, Any]]], int, int]:
+    """Allow up to ten pulls, charging extra space for each session heading."""
+    limit = max(1, page_size)
+    budget = max(2, limit + limit // 2)
+    starts = [0]
+    used = 0
+    previous = None
+    for index, (stamp, restored, row) in enumerate(entries):
+        group = (stamp, row["bannerName"], row["inferred"])
+        heading = bool(restored or group != previous)
+        if index - starts[-1] >= limit or used + 1 + heading > budget:
+            starts.append(index)
+            used, heading = 0, True
+        row["showBanner"] = heading
+        row["showName"] = not used or previous is None or group[1:] != previous[1:]
+        used += 1 + heading
+        previous = None if restored else group
+    current = min(max(1, page), len(starts))
+    end = starts[current] if current < len(starts) else len(entries)
+    return entries[starts[current - 1]:end], current, len(starts)
 
 
 def _restored_entries(
@@ -743,6 +767,7 @@ def _restored_entries(
                     "rarity": rarity,
                     "stars": rarity_stars(rarity),
                     "isServant": True,
+                    "typeLabel": "从者",
                     "face": item.face if item is not None else "",
                     "bannerName": banner_name,
                     "showBanner": True,
@@ -857,7 +882,7 @@ def build_five_context(
     page: int = 1,
     snapshot: dict[str, Any] | None = None,
     min_rarity: int = 5,
-    page_size: int = 24,
+    page_size: int = 10,
 ) -> dict[str, Any]:
     """★5 (or ★4+) servants with the copies held and ever obtained.
 
@@ -987,14 +1012,17 @@ def five_text(ctx: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def build_board_context(entries: list[dict[str, Any]], *, scope_label: str) -> dict[str, Any]:
+def build_board_context(
+    entries: list[dict[str, Any]], *, scope_label: str, page: int = 1
+) -> dict[str, Any]:
     """Group luck leaderboard from locally stored records."""
     ranked = sorted(
         entries,
         key=lambda row: (row["luck"] == "样本不足" or row["avg_five"] is None, row["avg_five"] or 0),
     )
     rows = []
-    for rank, entry in enumerate(ranked, 1):
+    visible, current, pages = paginate(ranked, page, BOARD_PAGE_SIZE)
+    for rank, entry in enumerate(visible, (current - 1) * BOARD_PAGE_SIZE + 1):
         rows.append(
             {
                 "rank": rank,
@@ -1008,6 +1036,9 @@ def build_board_context(entries: list[dict[str, Any]], *, scope_label: str) -> d
         )
     return {
         "title": "欧非榜",
+        "page": current,
+        "pages": pages,
+        "nextTip": f"fgo欧非榜 {current + 1}" if current < pages else "",
         "subtitle": f"{scope_label} · 按平均出五星排序",
         "rows": rows,
         "generatedAt": fmt_ts(time.time()),
@@ -1021,22 +1052,28 @@ def board_text(ctx: dict[str, Any]) -> str:
         avg = f"{row['avg']}抽" if row["avg"] is not None else "-"
         up = f"UP率 {row['upRate']}%" if row["upRate"] is not None else ""
         lines.append(f"  #{row['rank']} {row['name']}：{row['total']} 抽 · 五星 {row['five']} · 平均 {avg} · {row['luck']} {up}")
+    if ctx["nextTip"]:
+        lines.append(f"下一页 {ctx['nextTip']}")
     return "\n".join(lines)
 
 
-def build_banners_context(game_data: GameData, *, upcoming: bool = False, now: int | None = None, limit: int = BANNER_PAGE_SIZE) -> dict[str, Any]:
+def build_banners_context(
+    game_data: GameData, *, upcoming: bool = False, now: int | None = None,
+    limit: int = BANNER_PAGE_SIZE, page: int = 1,
+) -> dict[str, Any]:
     """Current (or upcoming) limited banners with countdowns and pickup servants."""
     stamp = time.time() if now is None else now
     if upcoming:
         pool = [b for b in game_data.banners if b.gacha_type == "stone" and b.featured_svt_ids and b.opened_at > stamp]
         pool.sort(key=lambda b: (b.opened_at, b.gacha_id))
-        title, subtitle = "卡池预告", f"即将开放 {len(pool)} 个，显示前 {min(limit, len(pool))} 个"
+        title, subtitle = "卡池预告", f"即将开放 {len(pool)} 个"
     else:
         pool = [b for b in game_data.banners if b.gacha_type == "stone" and b.featured_svt_ids and b.is_open_at(stamp)]
         pool.sort(key=lambda b: b.closed_at)
-        title, subtitle = "当前卡池", f"{region_of(game_data)}进行中 {len(pool)} 个，按结束时间显示前 {min(limit, len(pool))} 个"
+        title, subtitle = "当前卡池", f"{region_of(game_data)}进行中 {len(pool)} 个，按结束时间排序"
     rows = []
-    for banner in pool[:limit]:
+    visible, current, pages = paginate(pool, page, limit)
+    for banner in visible:
         featured = []
         for svt_id in banner.featured_svt_ids:
             item = game_data.get_servant(svt_id)
@@ -1058,6 +1095,9 @@ def build_banners_context(game_data: GameData, *, upcoming: bool = False, now: i
         "title": title,
         "subtitle": subtitle,
         "upcoming": bool(upcoming),
+        "page": current,
+        "pages": pages,
+        "nextTip": f"fgo{'卡池预告' if upcoming else '卡池'} {current + 1}" if current < pages else "",
         "rows": rows,
         "total": len(pool),
         "dataVersion": fmt_ts(game_data.updated_at),
@@ -1067,11 +1107,13 @@ def build_banners_context(game_data: GameData, *, upcoming: bool = False, now: i
 
 
 def banners_text(ctx: dict[str, Any]) -> str:
-    lines = [f"{ctx['title']}（共 {ctx['total']} 个，显示前 {len(ctx['rows'])} 个）"]
+    lines = [f"{ctx['title']}（共 {ctx['total']} 个，第 {ctx['page']}/{ctx['pages']} 页）"]
     for row in ctx["rows"]:
         names = " / ".join(entry["name"] for entry in row["featured"])
         timing = f"开启于 {row['startsAt']}" if ctx["title"] == "卡池预告" else f"{row['endsIn']}后结束"
         lines.append(f"  {row['name'][:48]}（{names}）· {timing}")
+    if ctx["nextTip"]:
+        lines.append(f"下一页 {ctx['nextTip']}")
     return "\n".join(lines)
 
 

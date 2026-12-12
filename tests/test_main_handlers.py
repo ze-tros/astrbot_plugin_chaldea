@@ -13,6 +13,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import httpx
 
@@ -45,17 +46,35 @@ def _load_plugin_module():
 PLUGIN_MOD = _load_plugin_module()
 ChaldeaPlugin = PLUGIN_MOD.ChaldeaPlugin
 
+from astrbot.api.message_components import File  # noqa: E402
+
 from astrbot_plugin_chaldea.core.account import parse_toplogin  # noqa: E402
-from astrbot_plugin_chaldea.core.bili_auth import STATE_AUTHORIZED, STATE_EXPIRED, STATE_WAITING_SCAN  # noqa: E402
+from astrbot_plugin_chaldea.core.bili_auth import (  # noqa: E402
+    STATE_AUTHORIZED,
+    STATE_EXPIRED,
+    STATE_WAITING_SCAN,
+)
 from astrbot_plugin_chaldea.core.credential_store import CredentialStore  # noqa: E402
 from astrbot_plugin_chaldea.core.fgo_cn import FgoError  # noqa: E402
-from astrbot_plugin_chaldea.core.gacha_store import GachaStore, SnapshotStore, write_json_private  # noqa: E402
-from astrbot_plugin_chaldea.core.gamedata import GameData  # noqa: E402
-from astrbot_plugin_chaldea.core.gamedata_store import REFRESH_RETRY_SECONDS, GameDataStore  # noqa: E402
 from astrbot_plugin_chaldea.core.gacha import KIND_EQUIP  # noqa: E402
+from astrbot_plugin_chaldea.core.gacha_store import (  # noqa: E402
+    GachaStore,
+    SnapshotStore,
+    write_json_private,
+)
+from astrbot_plugin_chaldea.core.gamedata import GameData  # noqa: E402
+from astrbot_plugin_chaldea.core.gamedata_store import (  # noqa: E402
+    REFRESH_RETRY_SECONDS,
+    GameDataStore,
+)
 from astrbot_plugin_chaldea.core.store import Store  # noqa: E402
-from astrbot.api.message_components import File  # noqa: E402
-from tests.fixtures import CASTORIA_BANNER, FILLER_CE, GSSR_BANNER, HAKUNO_BANNER, make_snapshot  # noqa: E402
+from tests.fixtures import (  # noqa: E402
+    CASTORIA_BANNER,
+    FILLER_CE,
+    GSSR_BANNER,
+    HAKUNO_BANNER,
+    make_snapshot,
+)
 from tests.test_account import USER_ID, toplogin_payload  # noqa: E402
 from tests.test_collection import history_payload, restored_payload  # noqa: E402
 
@@ -254,8 +273,15 @@ def _notified(plugin: ChaldeaPlugin) -> list[str]:
 
 
 class HandlerTestCase(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        interval = patch.object(PLUGIN_MOD, "QR_POLL_INTERVAL", 0.01)
+        interval.start()
+        self.addCleanup(interval.stop)
+
     def _make_plugin(self, tmpdir: str, config: dict | None = None) -> tuple[ChaldeaPlugin, list[str]]:
         plugin = ChaldeaPlugin(FakeContext(), config=config or {})
+        self.addAsyncCleanup(plugin.terminate)
+        self._fake_game(plugin)
         root = Path(tmpdir)
         plugin.store = Store(path=root / "accounts.json")
         plugin.gacha_store = GachaStore(root=root)
@@ -346,7 +372,10 @@ class AccountHandlerTests(HandlerTestCase):
             self.assertIn("fgo抽卡", _texts(results))
             results = await self._run(plugin, FakeEvent(message_str="fgo"), "show_help")
             help_text = _texts(results)
-            self.assertIn("fgo导入", help_text)
+            self.assertNotIn("fgo导入", help_text)
+            self.assertIn("fgo帮助 2", help_text)
+            second_page = await self._run(plugin, FakeEvent(message_str="fgo帮助 2"), "show_help")
+            self.assertIn("fgo导入", _texts(second_page))
             self.assertIn("fgo登录", help_text)
             self.assertIn("fgo同步", help_text)
             # the old entry points are gone: manual profiles, snapshot files, other servers
@@ -393,6 +422,20 @@ class AccountHandlerTests(HandlerTestCase):
             self.assertEqual([entry["name"] for entry in user["accounts"]], ["主号"])
             self.assertEqual(user["primary_key"], "cn:a1")
             self.assertEqual(len(legacy["key"]), 5)
+
+    async def test_delete_failure_is_reported_and_can_be_retried(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin, _ = self._make_plugin(tmpdir)
+            await self._add_account(plugin)
+            await self._import_text(plugin, self.RECORD_TEXT)
+            event = FakeEvent(message_str="fgo删除账号 1")
+            with patch.object(plugin.gacha_store, "clear", side_effect=PermissionError):
+                result = _texts(await self._run(plugin, event, "delete_account"))
+            self.assertIn("操作未完成", result)
+            self.assertNotIn("已删除", result)
+            self.assertTrue((await plugin.store.get_user("10001"))["accounts"])
+            self.assertIn("已删除", _texts(await self._run(plugin, event, "delete_account")))
+            self.assertEqual((await plugin.gacha_store.get("10001", "cn:a1"))["records"], [])
 
     async def test_account_limit_and_resources(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -646,6 +689,71 @@ class RecordHandlerTests(HandlerTestCase):
             again = _texts(await self._run(plugin, FakeEvent(message_str="fgo导入", files=[File(name=exported.name, file=str(exported_path))]), "import_records"))
             self.assertIn("没有新增记录", again)
 
+    async def test_bad_json_does_not_become_a_summon(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin, _ = self._make_plugin(tmpdir)
+            await self._add_account(plugin)
+            for value in ('{"records":[', '[{"name":', '{"name":"x","ts":NaN}'):
+                result = _texts(await self._import_text(plugin, value))
+                self.assertIn("格式", result)
+            self.assertEqual((await plugin.gacha_store.get("10001", "cn:a1"))["records"], [])
+
+    async def test_unmatched_banner_still_allows_queries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin, templates = self._make_plugin(tmpdir)
+            await self._add_account(plugin)
+            await self._import_text(plugin, "2026-01-01 万华镜")
+            for name in ("show_analysis", "show_pity", "show_trend", "show_records", "show_five"):
+                await self._run(plugin, FakeEvent(), name)
+            self.assertEqual(len(templates), 5)
+            self.assertFalse(plugin.card_contexts[1]["targets"])
+
+    async def test_corrupt_history_remains_intact_after_import(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin, _ = self._make_plugin(tmpdir)
+            await self._add_account(plugin)
+            path = plugin.gacha_store._path("10001", "cn:a1")
+            path.parent.mkdir()
+            path.write_text('{"records":')
+            result = _texts(await self._import_text(plugin, self.RECORD_TEXT))
+            self.assertIn("操作未完成", result)
+            self.assertEqual(path.read_text(), '{"records":')
+
+    async def test_simultaneous_exports_never_share_a_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin, _ = self._make_plugin(tmpdir)
+            files = []
+            for owner, name in (("10001", "万华镜"), ("10002", "岸波白野")):
+                await self._add_account(plugin, sender=owner)
+                await self._import_text(plugin, name, sender=owner)
+                with patch.object(PLUGIN_MOD.time, "strftime", return_value="20261212_123456"):
+                    result = await self._run(plugin, FakeEvent(owner, "fgo导出"), "export_records")
+                files.append(Path(result[0]["items"][0].file_))
+            self.assertNotEqual(*files)
+            self.assertIn("万华镜", files[0].read_text())
+            self.assertIn("岸波白野", files[1].read_text())
+
+    async def test_import_does_not_recreate_a_deleted_account(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin, _ = self._make_plugin(tmpdir)
+            await self._add_account(plugin)
+            original = (await plugin.store.get_user("10001"))["accounts"][0]
+
+            async def delayed_source(event, payload):
+                await self._run(plugin, FakeEvent(message_str="fgo删除账号 1"), "delete_account")
+                replacement, _ = await plugin.store.add_account(
+                    "10001", server=original["server"], bili_uid=original["bili_uid"]
+                )
+                self.assertEqual(replacement["key"], original["key"])
+                self.assertNotEqual(replacement["profile_id"], original["profile_id"])
+                return payload, ""
+
+            plugin._read_source = delayed_source
+            result = _texts(await self._import_text(plugin, self.RECORD_TEXT))
+            self.assertIn("账号已发生变化", result)
+            self.assertNotIn("新增", result)
+            self.assertEqual((await plugin.gacha_store.get("10001", "cn:a1"))["records"], [])
+
     async def test_url_import_validates_every_redirect_hop(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             plugin, _ = self._make_plugin(tmpdir)
@@ -680,6 +788,29 @@ class RecordHandlerTests(HandlerTestCase):
                 self.assertIn("下载失败：HTTP 404", _texts(await self._import_text(plugin, "http://93.184.216.34/missing.json")))
             finally:
                 await plugin._http.aclose()
+
+    async def test_import_stops_reading_after_limit(self) -> None:
+        from astrbot_plugin_chaldea.core import import_source
+
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"1234"
+                yield b"5678"
+                raise AssertionError("download continued past the size limit")
+
+        def handler(request):
+            self.assertEqual(request.url.host, "93.184.216.34")
+            self.assertEqual(request.headers["host"], "test.invalid")
+            self.assertEqual(request.extensions["sni_hostname"], "test.invalid")
+            return httpx.Response(200, stream=Stream())
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with patch.object(import_source, "MAX_SOURCE_BYTES", 6), patch.object(
+                import_source, "_public_address", return_value="93.184.216.34"
+            ):
+                text, error = await import_source.download(client, "https://test.invalid/example")
+            self.assertIsNone(text)
+            self.assertIn("过大", error)
 
     async def test_target_pinning_and_clear(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -773,26 +904,84 @@ class RecordHandlerTests(HandlerTestCase):
             other_group = _texts(await self._run(plugin, FakeEvent("10001", "fgo欧非榜", group_id="88888"), "show_board"))
             self.assertIn("暂无", other_group)
             # after using an account command there, the same user counts as a member of that group
-            await self._run(plugin, FakeEvent("10001", "fgo同步", umo="aiocqhttp:GroupMessage:88888", group_id="88888"), "sync_now")
+            await self._run(plugin, FakeEvent("10001", "fgo信息", umo="aiocqhttp:GroupMessage:88888", group_id="88888"), "show_info")
             self.assertIn("甲", _texts(await self._run(plugin, FakeEvent("10001", "fgo欧非榜", group_id="88888"), "show_board")))
             user = await plugin.store.get_user("10001")
             self.assertEqual(user["umos"], ["aiocqhttp:GroupMessage:99999", "aiocqhttp:GroupMessage:88888"])
 
 
 class LoginHandlerTests(HandlerTestCase):
-    def setUp(self) -> None:
-        super().setUp()
-        self._interval = PLUGIN_MOD.QR_POLL_INTERVAL
-        PLUGIN_MOD.QR_POLL_INTERVAL = 0.01
+    async def test_slow_qr_creation_reserves_the_session(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin, _ = self._make_plugin(tmpdir)
+            auth, _ = self._fake_game(plugin, (STATE_WAITING_SCAN, {}))
+            started, release = asyncio.Event(), asyncio.Event()
+            create = auth.create_qr
 
-    def tearDown(self) -> None:
-        PLUGIN_MOD.QR_POLL_INTERVAL = self._interval
-        super().tearDown()
+            async def slow_create():
+                if not started.is_set():
+                    started.set()
+                    await release.wait()
+                return await create()
+
+            auth.create_qr = slow_create
+            with patch.object(PLUGIN_MOD, "MAX_PENDING_LOGINS", 1):
+                login = asyncio.create_task(_collect(plugin.login(_private(message_str="fgo登录"))))
+                await asyncio.wait_for(started.wait(), 2)
+                try:
+                    duplicate = await _collect(plugin.login(_private(message_str="fgo登录")))
+                    other = await _collect(plugin.login(_private("10002", "fgo登录")))
+                finally:
+                    release.set()
+                    await login
+                self.assertEqual(auth.created, 1)
+                self.assertEqual(len(plugin._login_tasks), 1)
+                self.assertIn("正在获取", _texts(duplicate))
+                self.assertIn("会话较多", _texts(other))
+
+    async def test_replacing_a_qr_before_polling_recalls_it_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin, _ = self._make_plugin(tmpdir)
+            self._fake_game(plugin, (STATE_WAITING_SCAN, {}))
+            first, second = [_private(message_str="fgo登录", platform="aiocqhttp") for _ in range(2)]
+            await _collect(plugin.login(first))
+            await _collect(plugin.login(second))
+            await asyncio.sleep(0)
+            self.assertEqual(first.bot.recalled, [77001])
+            self.assertEqual(len(plugin._login_tasks), 1)
+            await plugin.terminate()
+            self.assertEqual(first.bot.recalled, [77001])
+            self.assertEqual(second.bot.recalled, [77001])
 
     HISTORY = {
         HAKUNO_BANNER: history_rows(HAKUNO_BANNER, 6, (2300700, 1), created_at=1_810_000),
         CASTORIA_BANNER: history_rows(CASTORIA_BANNER, 5, (504500, 1), (FILLER_CE, 10)),
     }
+
+    async def test_delete_during_sync_leaves_no_data_behind(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin, _ = self._make_plugin(tmpdir)
+            await self._add_account(plugin)
+            _, client = self._fake_game(plugin, history=self.HISTORY)
+            started, resume = asyncio.Event(), asyncio.Event()
+            login = client.login
+
+            async def slow_login(*args):
+                started.set()
+                await resume.wait()
+                return await login(*args)
+
+            client.login = slow_login
+            sync = asyncio.create_task(self._run(plugin, FakeEvent(message_str="fgo同步"), "sync_now"))
+            await asyncio.wait_for(started.wait(), 2)
+            delete = asyncio.create_task(self._run(plugin, FakeEvent(message_str="fgo删除账号 1"), "delete_account"))
+            await asyncio.wait({delete}, timeout=0.05)
+            resume.set()
+            await asyncio.wait_for(asyncio.gather(sync, delete), 2)
+            self.assertIsNone(await plugin.store.get_user("10001"))
+            self.assertIsNone(await plugin.snapshot_store.get("10001", "cn:a1"))
+            self.assertFalse(plugin.gacha_store._path("10001", "cn:a1").exists())
+            self.assertIsNone(await plugin.credential_store.get("10001", "cn:a1"))
 
     async def test_login_binds_the_account_and_syncs_data(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1187,11 +1376,18 @@ class WholeHistoryCardsTests(HandlerTestCase):
 
 
 class PublicHandlerTests(HandlerTestCase):
+    async def test_help_uses_text_if_cache_initialization_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin, _ = self._make_plugin(tmpdir)
+            del plugin._reply_card
+            with patch.object(plugin, "_ensure_renderer", side_effect=PermissionError):
+                result = _texts(await self._run(plugin, FakeEvent(message_str="fgo帮助"), "show_help"))
+            self.assertIn("fgo信息", result)
+            self.assertIn("fgo帮助 2", result)
+
     async def test_banners_and_upcoming(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             plugin, templates = self._make_plugin(tmpdir)
-            import time
-
             now = 1_550_000
             time_fn = PLUGIN_MOD.time
             original = time_fn.time
@@ -1210,7 +1406,12 @@ class GameDataStoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_store_loads_bundle_and_refreshes_through_mock_transport(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
-            from tests.fixtures import raw_banners, raw_command_codes, raw_equips, raw_servants
+            from tests.fixtures import (
+                raw_banners,
+                raw_command_codes,
+                raw_equips,
+                raw_servants,
+            )
 
             payloads = {
                 "basic_servant.json": raw_servants(),
@@ -1274,7 +1475,13 @@ class GameDataStoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_supplement_banners_are_indexed_but_never_downloaded_or_cached(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
-            from tests.fixtures import HAKUNO_BANNER, raw_banners, raw_command_codes, raw_equips, raw_servants
+            from tests.fixtures import (
+                HAKUNO_BANNER,
+                raw_banners,
+                raw_command_codes,
+                raw_equips,
+                raw_servants,
+            )
             from tests.test_gacha_extra import OLD_BANNER
 
             # Atlas Academy downloads the 岸波白野 banner without a pickup list; the supplement fills it in
@@ -1320,7 +1527,7 @@ class GameDataStoreTests(unittest.IsolatedAsyncioTestCase):
                 await client.aclose()
 
     async def test_missing_storage_files_are_silent_and_created_private(self) -> None:
-        import astrbot_plugin_chaldea.core.gacha_store as store_module
+        import astrbot_plugin_chaldea.core.storage as store_module
 
         logged: list[tuple[str, str]] = []
 

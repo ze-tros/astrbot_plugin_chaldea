@@ -1,75 +1,33 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-
-<head>
-  <meta charset="UTF-8">
-  <title>{{ title }}</title>
-  <link rel="stylesheet" href="{{ pluResPath }}common/base.css">
-  <link rel="stylesheet" href="{{ pluResPath }}gacha-counts/gacha-counts.css">
-</head>
-
-<body>
-  <div class="card counts">
-    <header class="top">
-      <div>
-        <h1 class="title">{{ title }}</h1>
-        <p class="subtitle">{{ subtitle }} · 合计 {{ '{:,}'.format(totalPulls) }} 抽 · {{ bannerCount }} 个卡池</p>
-        <p class="muted note">{{ note }}</p>
-      </div>
-      <span class="badge badge-plain">第 {{ page }} / {{ pages }} 页{% if sortedByMost %} · 按抽数{% endif %}</span>
-    </header>
-
-    <div class="chips">
-      {% for item in summary %}<span class="chip">{{ item.label }} <b>{{ item.value }}</b></span>{% endfor %}
-      {% if fiveSummary %}<span class="chip">{{ fiveSummary.label }} <b>{{ fiveSummary.value }}</b></span>{% endif %}
-    </div>
-
-    {% if rows %}
-    <div class="rows">
-      {% for row in rows %}
-      <div class="row {{ 'row-muted' if row.friend }}">
-        <div class="num">{{ '{:,}'.format(row.num) }}</div>
-        <div class="row-main">
-          <div class="row-name" title="{{ row.name }}">
-            {{ row.name }}
-            {% if row.open %}<span class="flag-open">进行中</span>{% endif %}
-            {% if row.friend or row.category == 'lucky_bag' or row.category == 'unknown' %}
-            <span class="flag">{{ row.categoryLabel }}</span>
-            {% endif %}
-          </div>
-          <div class="row-sub">卡池 {{ row.gachaId }} · 记录于 {{ row.recordedAt }}{% if row.recorded %} · 召唤履历 {{ '{:,}'.format(row.recorded) }} 抽{% endif %}</div>
-          {% if row.five is not none %}
-          <div class="row-metrics">
-            <span>五星从者 <b>{{ row.five }}</b></span>
-            {% if row.upFive or row.offFive %}<span>UP <b>{{ row.upFive }}</b> / 歪 <b>{{ row.offFive }}</b></span>{% endif %}
-            {% if row.ceFive %}<span>五星礼装 {% if not row.ceExact %}≥{% endif %}<b>{{ row.ceFive }}</b></span>{% endif %}
-            {% if row.lastUpPull %}<span>最后一次 UP 第 <b>{{ row.lastUpPull }}</b> 抽{% if row.lastUpGuaranteed %}（确定召唤）{% endif %}</span>{% endif %}
-            {% if row.streak is not none %}<span>已垫 <b>{{ row.streak }}</b> 抽</span>{% endif %}
-          </div>
-          {% endif %}
-        </div>
-        <div class="row-featured">
-          {% for item in row.featured %}
-          <div class="feat">
-            {% if item.face %}
-            <img class="face face-sm rarity-{{ item.rarity }}" src="{{ item.face }}" alt="" onerror="this.style.visibility='hidden'">
-            {% endif %}
-            <span class="feat-name">{{ item.name }}</span>
-          </div>
-          {% endfor %}
-        </div>
-      </div>
-      {% endfor %}
-    </div>
-    {% else %}
-    <div class="empty">账号数据中没有卡池召唤记录</div>
-    {% endif %}
-
-    <footer class="foot">
-      <span>同步 {{ capturedAt }}{% if nextTip %} · 下一页：{{ nextTip }}{% endif %}</span>
-      <span>{{ copyright }}</span>
-    </footer>
+{% extends "common/card.html" %}
+{% from "common/ui.html" import banner_title, metric %}
+{% block meta %}
+<p class="meta">{{ '按抽数从高到低' if sortedByMost else '按开池时间从近到远' }} · 合计不含友情点</p>
+{% endblock %}
+{% block hero %}
+<div class="hero metrics">
+  {{ metric('历年召唤', '{:,}'.format(totalPulls) ~ ' 抽') }}
+  {{ metric('卡池数', bannerCount) }}
+</div>
+{% endblock %}
+{% block content %}
+{% for row in rows %}
+<div class="row">
+  <div class="spread">
+    <span class="grow balanced">{{ banner_title(row.name) }}</span>
+    <b class="teal fixed">{{ '{:,}'.format(row.num) }} 抽</b>
   </div>
-</body>
-
-</html>
+  <div class="note">
+    {{ row.openedAt }}
+    {% if row.friend %} · 友情点
+    {% elif row.five is not none %}
+    · 五星 {{ row.five }}
+    {% if row.upFive or row.offFive %} · UP {{ row.upFive }} / 歪 {{ row.offFive }}{% endif %}
+    {% if row.streak is not none %} · 已垫 {{ row.streak }}{% endif %}
+    {% else %} · {{ row.categoryLabel }}{% endif %}
+  </div>
+  {% if row.lastUpPull %}
+  <p class="muted">最后一次 UP 在第 {{ row.lastUpPull }} 抽{% if row.lastUpGuaranteed %} · 确定召唤{% endif %}</p>
+  {% endif %}
+</div>
+{% else %}<div class="empty">暂无卡池召唤记录</div>{% endfor %}
+{% endblock %}

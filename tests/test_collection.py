@@ -611,13 +611,18 @@ class RestoredRecordTests(HistoryCase):
         self.result = analyze(summons(30, 6, 20), self.data)
 
     def test_older_servants_join_the_list_by_date(self) -> None:
-        ctx = build_record_context(self.result, ACCOUNT, self.data, page=2, snapshot=self.snapshot)
+        first = build_record_context(self.result, ACCOUNT, self.data, snapshot=self.snapshot)
+        pages = [first] + [
+            build_record_context(self.result, ACCOUNT, self.data, page=page, snapshot=self.snapshot)
+            for page in range(2, first["pages"] + 1)
+        ]
+        rows = [row for ctx in pages for row in ctx["rows"]]
         # 30 recorded pulls, then 3 earlier ★5, 1 earlier ★4 and the 2 copies that belong to no banner
-        self.assertEqual((ctx["total"], ctx["restored"], ctx["pages"], len(ctx["rows"])), (36, 6, 2, 16))
-        self.assertTrue(all(row["source"] == "" for row in ctx["rows"][:10]), "the recorded pulls come first, newest first")
+        self.assertEqual((first["total"], first["restored"], len(rows)), (36, 6, 36))
+        self.assertTrue(all(row["source"] == "" for row in rows[:30]), "the recorded pulls come first, newest first")
         caster = "「冠位戴冠战：Caster」 阿尔托莉雅·卡斯特推荐召唤"
         self.assertEqual(
-            [(row["name"], row["tag"], row["source"], row["bannerName"]) for row in ctx["rows"][10:]],
+            [(row["name"], row["tag"], row["source"], row["bannerName"]) for row in rows[30:]],
             [
                 ("玉藻前〔Caster〕", "UP", "卡片时间", "新人御主冲刺福袋召唤"),
                 ("阿尔托莉雅·潘德拉贡〔Lancer〕", "歪", "卡片时间", caster),
@@ -627,9 +632,9 @@ class RestoredRecordTests(HistoryCase):
                 ("阿尔托莉雅·卡斯特〔Berserker〕", "", "图鉴计数", "卡池未记录"),
             ],
         )
-        last = ctx["rows"][-1]
+        last = rows[-1]
         self.assertEqual((last["time"], last["rarity"], last["showBanner"]), ("时间未记录", 5, True))
-        text = record_text(ctx)
+        text = "\n".join(record_text(ctx) for ctx in pages)
         self.assertIn("共 36 条", text)
         self.assertIn("[UP] 新人御主冲刺福袋召唤（卡片时间）", text)
         self.assertIn("时间未记录 ★★★★★ 阿尔托莉雅·卡斯特〔Berserker〕 [] 卡池未记录（图鉴计数）", text)

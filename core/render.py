@@ -15,7 +15,10 @@ import httpx
 import jinja2
 from astrbot.api import logger
 
+from .storage import run_write, write_private
+
 CACHE_MAX_AGE_SECONDS = 300
+CARD_WIDTH = 720
 DEVICE_SCALE_FACTOR = 2.0
 IMG_CACHE_TTL_SECONDS = 30 * 86400
 IMG_CACHE_MAX_BYTES = 5 * 1024 * 1024
@@ -173,7 +176,7 @@ class Renderer:
         self,
         template_name: str,
         data: dict[str, Any],
-        viewport_width: int = 1300,
+        viewport_width: int = CARD_WIDTH,
         device_scale_factor: float | None = None,
         image_type: str = "jpeg",
     ) -> Path | None:
@@ -190,11 +193,11 @@ class Renderer:
 
         self._prune_cache()
         html = await self._prefetch_images(html)
-        width = max(320, int(viewport_width or 1300))
+        width = max(320, int(viewport_width or CARD_WIDTH))
         scale = float(device_scale_factor or DEVICE_SCALE_FACTOR)
         fmt = "png" if str(image_type).lower() == "png" else "jpeg"
         ext = "png" if fmt == "png" else "jpg"
-        output = self.cache_dir / f"render_{uuid.uuid4().hex[:8]}.{ext}"
+        output = self.cache_dir / f"render_{uuid.uuid4().hex}.{ext}"
 
         options: dict[str, Any] = {
             "type": fmt,
@@ -221,16 +224,16 @@ class Renderer:
                 "t2i 渲染 %s 返回 %s: %s",
                 template_name,
                 resp.status_code,
-                resp.text[:200],
+                resp.headers.get("content-type", ""),
             )
             return None
         content_type = resp.headers.get("content-type", "")
         if not content_type.startswith("image/"):
-            logger.error("t2i 返回非图片内容(%s): %s", content_type, resp.text[:200])
+            logger.error("t2i 返回非图片内容(%s)", content_type)
             return None
 
         try:
-            output.write_bytes(resp.content)
+            await run_write(write_private, output, resp.content)
         except OSError as exc:
             logger.error("保存渲染结果失败: %s", exc)
             return None

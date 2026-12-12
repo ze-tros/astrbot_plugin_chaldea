@@ -8,16 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
-import os
 import re
 import time
 from pathlib import Path
 from typing import Any
 
-from astrbot.api import logger
-
 from .fgo_cn import SERVERS, new_device_id
+from .storage import StorageError, read_json, remove_file, run_write, write_json_private
 
 CREDENTIAL_FORMAT = "astrbot_plugin_chaldea.credential"
 CREDENTIAL_VERSION = 1
@@ -43,12 +40,12 @@ def build_credential(
     """Normalize a QR authorization into a stored credential; raises ``ValueError`` when unusable."""
     uid = str(auth.get("uid") or "").strip()
     access_key = str(auth.get("access_key") or "")
-    if not _UID_RE.match(uid) or not access_key or len(access_key) > MAX_ACCESS_KEY_LENGTH:
+    if not _UID_RE.fullmatch(uid) or not access_key or len(access_key) > MAX_ACCESS_KEY_LENGTH:
         raise ValueError("授权结果缺少账号信息")
     if server not in SERVERS:
         raise ValueError("不支持的服务器")
     device = str(device_id or "").strip().lower()
-    if not _DEVICE_ID_RE.match(device):
+    if not _DEVICE_ID_RE.fullmatch(device):
         device = new_device_id()
     return {
         "format": CREDENTIAL_FORMAT,
@@ -85,7 +82,7 @@ class CredentialStore:
             return None
         uid = str(entry.get("uid") or "")
         access_key = str(entry.get("access_key") or "")
-        if not _UID_RE.match(uid) or not access_key:
+        if not _UID_RE.fullmatch(uid) or not access_key or len(access_key) > MAX_ACCESS_KEY_LENGTH:
             return None
         server = str(entry.get("server") or "")
         return {
@@ -101,33 +98,24 @@ class CredentialStore:
         }
 
     @staticmethod
-    def _load(path: Path) -> dict[str, dict[str, Any]]:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
+    def _load(path: Path, strict: bool = False) -> dict[str, dict[str, Any]]:
+        data = read_json(path, field="items", strict=strict)
+        if data is None:
             return {}
-        except (OSError, ValueError) as exc:
-            logger.warning("读取登录凭据 %s 失败 (%s)，已回退为空", path.name, exc)
-            return {}
-        items = data.get("items") if isinstance(data, dict) else None
-        if not isinstance(items, dict):
-            return {}
-        return {
-            str(key): normalized
-            for key, value in items.items()
-            if (normalized := CredentialStore._normalize(value)) is not None
-        }
-
-    @staticmethod
-    def _save(path: Path, items: dict[str, dict[str, Any]]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        payload = json.dumps({"items": items}, ensure_ascii=False, separators=(",", ":"))
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        items = {}
+        for key, entry in data["items"].items():
+            try:
+                normalized = CredentialStore._normalize(entry)
+            except (TypeError, ValueError, OverflowError):
+                normalized = None
+            if normalized is None:
+                if strict:
+                    raise StorageError(path.name)
+                continue
+            if strict and entry.get("server") != normalized["server"]:
+                raise StorageError(path.name)
+            items[key] = normalized
+        return items
 
     async def get(self, owner: str, account_key: str) -> dict[str, Any] | None:
         async with self._lock:
@@ -141,42 +129,35 @@ class CredentialStore:
             raise ValueError("登录凭据无效")
         async with self._lock:
             path = self._path(str(owner))
-            items = await asyncio.to_thread(self._load, path)
+            items = await asyncio.to_thread(self._load, path, True)
             items[str(account_key)] = normalized
-            await asyncio.to_thread(self._save, path, items)
+            await run_write(write_json_private, path, {"items": items})
         return dict(normalized)
 
     async def touch(self, owner: str, account_key: str, *, last_login_at: int) -> None:
         """Record the time of the last successful game login."""
         async with self._lock:
             path = self._path(str(owner))
-            items = await asyncio.to_thread(self._load, path)
+            items = await asyncio.to_thread(self._load, path, True)
             credential = items.get(str(account_key))
             if credential is None:
                 return
             credential["last_login_at"] = int(last_login_at)
-            await asyncio.to_thread(self._save, path, items)
+            await run_write(write_json_private, path, {"items": items})
 
     async def delete(self, owner: str, account_key: str) -> bool:
         """Remove one credential; the file itself is deleted once it holds none."""
         async with self._lock:
             path = self._path(str(owner))
-            items = await asyncio.to_thread(self._load, path)
+            items = await asyncio.to_thread(self._load, path, True)
             if str(account_key) not in items:
                 return False
             del items[str(account_key)]
             if items:
-                await asyncio.to_thread(self._save, path, items)
+                await run_write(write_json_private, path, {"items": items})
             else:
-                await asyncio.to_thread(self._remove, path)
+                await run_write(remove_file, path)
             return True
-
-    @staticmethod
-    def _remove(path: Path) -> None:
-        try:
-            path.unlink(missing_ok=True)
-        except OSError as exc:
-            logger.warning("删除登录凭据文件 %s 失败 (%s)", path.name, exc)
 
     async def find(self, owner: str, uid: str, server: str) -> str | None:
         """Account key already bound to the bilibili account ``uid`` on ``server``."""

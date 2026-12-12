@@ -43,6 +43,7 @@ from core.cards import (  # noqa: E402
     resource_view,
     resources_text,
 )
+from core.gacha import KIND_EQUIP, KIND_SERVANT  # noqa: E402
 from core.gacha_cards import (  # noqa: E402
     analysis_text,
     banners_text,
@@ -60,7 +61,6 @@ from core.gacha_cards import (  # noqa: E402
     record_text,
     trend_text,
 )
-from core.gacha import KIND_EQUIP, KIND_SERVANT  # noqa: E402
 from core.gamedata import GameData  # noqa: E402
 from tests.fixtures import (  # noqa: E402
     CASTORIA_BANNER,
@@ -70,7 +70,6 @@ from tests.fixtures import (  # noqa: E402
     HAKUNO_BANNER,
     OPEN_EARLY,
     OPEN_LATE,
-    RERUN_OPEN,
     make_snapshot,
 )
 from tests.test_account import SERVER_TIME, toplogin_payload  # noqa: E402
@@ -168,7 +167,7 @@ class FormattingTests(unittest.TestCase):
 class HelpTests(unittest.TestCase):
     def test_help_context_and_text(self) -> None:
         ctx = build_help_context()
-        self.assertEqual(ctx["helpGroup"], HELP_GROUPS)
+        self.assertEqual(ctx["helpGroup"] + build_help_context(2)["helpGroup"], HELP_GROUPS)
         self.assertEqual(ctx["helpCfg"]["title"], "FGO 迦勒底档案室")
         titles = [item["title"] for group in HELP_GROUPS for item in group["list"]]
         for command in ("fgo抽卡", "fgo导入", "fgo登录", "fgo同步", "fgo从者箱", "fgo素材", "fgo欧非榜", "fgo卡池"):
@@ -307,6 +306,8 @@ class BoxContextTests(SnapshotTestCase):
         self.assertEqual(build_box_context(self.snapshot, self.data, class_key="lancer")["total"], 0)
         gil = build_box_context(self.snapshot, self.data, keyword="吉尔")
         self.assertEqual((gil["total"], gil["rows"][0]["storage"]), (1, True))
+        filtered = build_box_context(self.snapshot, self.data, page_size=1, min_rarity=5, keyword="〔")
+        self.assertEqual(filtered["nextTip"], "fgo从者箱 5星 〔 2")
         paged = build_box_context(self.snapshot, self.data, page_size=2, page=2)
         self.assertEqual((paged["page"], paged["pages"], len(paged["rows"])), (2, 2, 1))
         self.assertEqual(build_box_context(self.snapshot, self.data, page=99)["page"], 1)
@@ -461,6 +462,43 @@ class GachaContextTests(unittest.TestCase):
         self.assertEqual((only_five["total"], only_five["title"]), (3, "抽卡记录 · 5星"))
         paged = build_record_context(self.result, self.account, self.data, page_size=4, page=3)
         self.assertEqual((paged["page"], len(paged["rows"]), paged["nextTip"]), (3, 1, ""))
+
+    def test_record_pages_repeat_context_without_losing_pulls(self) -> None:
+        for seconds in (0, 60):
+            rows = [
+                {**self.result["records"][0], "ts": OPEN_EARLY + i * seconds, "n": i, "name": str(i)}
+                for i in range(31)
+            ]
+            result = analyze(rows, self.data)
+            names = []
+            page = 1
+            while True:
+                ctx = build_record_context(result, self.account, self.data, page=page)
+                self.assertTrue(ctx["rows"][0]["showName"])
+                self.assertTrue(ctx["rows"][0]["showBanner"])
+                self.assertLessEqual(len(ctx["rows"]) + sum(r["showBanner"] for r in ctx["rows"]), 15)
+                names.extend(r["name"] for r in ctx["rows"])
+                if page == ctx["pages"]:
+                    break
+                page += 1
+            self.assertEqual(names, [str(i) for i in reversed(range(31))])
+
+    def test_banners_and_board_have_reachable_following_pages(self) -> None:
+        first = build_banners_context(self.data, limit=1, now=OPEN_LATE + 10)
+        last = build_banners_context(self.data, limit=1, now=OPEN_LATE + 10, page=9)
+        self.assertEqual(first["nextTip"], "fgo卡池 2")
+        self.assertEqual((last["page"], last["nextTip"]), (2, ""))
+        self.assertNotEqual(first["rows"], last["rows"])
+        self.assertIn("fgo卡池预告 2", banners_text(
+            build_banners_context(self.data, limit=1, now=OPEN_LATE + 10, upcoming=True)
+        ))
+        entries = [
+            dict(name=str(i), total=300, five=3, avg_five=100, up_rate=None, luck="中规中矩")
+            for i in range(12)
+        ]
+        self.assertIn("fgo欧非榜 2", board_text(build_board_context(entries, scope_label="本群")))
+        second = build_board_context(entries, scope_label="本群", page=2)
+        self.assertEqual([r["rank"] for r in second["rows"]], [11, 12])
 
     def test_five_context_without_collection_falls_back_to_records(self) -> None:
         # account data saved before the 图鉴 was read: the local records are all there is

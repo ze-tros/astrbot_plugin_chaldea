@@ -1,65 +1,33 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-
-<head>
-  <meta charset="UTF-8">
-  <title>{{ title }}</title>
-  <link rel="stylesheet" href="{{ pluResPath }}common/base.css">
-  <link rel="stylesheet" href="{{ pluResPath }}gacha/five.css">
-</head>
-
-<body>
-  <div class="card five">
-    <header class="top">
-      <div>
-        <h1 class="title">{{ title }} <span class="account">{{ accountName }}</span></h1>
-        <p class="subtitle">{{ subtitle }} · 第 {{ page }} / {{ pages }} 页</p>
-      </div>
-    </header>
-
-    {% if tiles %}
-    <div class="stats stats-4">
-      {% for tile in tiles %}
-      <div class="stat {{ 'stat-gold' if tile.tone == 'gold' }}">
-        <span class="stat-label">{{ tile.label }}</span>
-        <span class="stat-value">{{ tile.value }}</span>
-        <span class="stat-sub">{{ tile.sub }}</span>
-      </div>
-      {% endfor %}
+{% extends "common/card.html" %}
+{% from "common/ui.html" import face %}
+{% block styles %}<link rel="stylesheet" href="{{ pluResPath }}gacha/five.css">{% endblock %}
+{% block meta %}
+<p class="meta">{{ accountName }}</p>
+<p class="meta">{{ subtitle }}</p>
+{% endblock %}
+{% block content %}
+{% if rows %}
+<div class="copies muted">
+  <span>从者</span><span>宝具</span><span>{{ '持有' if tiles else '抽到' }}</span>
+  {% if tiles %}<span>召唤</span><span>累计</span>{% endif %}
+</div>
+{% for row in rows %}
+<div class="row copies">
+  <div class="line">
+    {{ face(row) }}
+    <div class="grow balanced">
+      {{ row.name | replace('〔' ~ row.classLabel ~ '〕', '') }}
+      <div class="muted"><span class="gold">★{{ row.rarity }}</span> {{ row.classLabel }}</div>
     </div>
-    {% endif %}
-
-    {% if rows %}
-    <div class="five-grid">
-      {% for row in rows %}
-      <div class="five-tile {{ 'is-gone' if row.gone }}">
-        {% if row.face %}
-        <img class="face face-lg rarity-{{ row.rarity }}" src="{{ row.face }}" alt="" onerror="this.style.visibility='hidden'">
-        {% else %}
-        <div class="face face-lg rarity-{{ row.rarity }}"></div>
-        {% endif %}
-        <div class="five-name" title="{{ row.name }}">{{ row.name }}</div>
-        <div class="stars stars-{{ row.rarity }}">{{ '★' * row.rarity }}<span class="five-meta">{{ row.classLabel }}</span></div>
-        <div class="five-np">宝具 {{ row.np }}<span class="muted"> · 持有 {{ row.copies }} 张</span></div>
-        {% if row.totalGet is not none %}
-        <div class="five-total">累计获得 {{ row.totalGet }} 张{% if row.summoned is not none and row.summoned != row.totalGet %} <span class="muted">（召唤获得 {{ row.summoned }} 张）</span>{% endif %}</div>
-        {% elif row.summoned is not none %}
-        <div class="five-total">召唤获得 {{ row.summoned }} 张</div>
-        {% endif %}
-        {% if row.gone %}<div class="five-gone">已不在从者箱</div>{% endif %}
-        {% if row.firstAt %}<div class="five-date">首张获得 {{ row.firstAt }}</div>{% endif %}
-      </div>
-      {% endfor %}
-    </div>
-    {% else %}
-    <div class="empty">还没有这一星级的从者记录</div>
-    {% endif %}
-
-    <footer class="foot">
-      <span>{{ hint }}{% if nextTip %} · 下一页：{{ nextTip }}{% endif %}</span>
-      <span>{{ copyright }}</span>
-    </footer>
   </div>
-</body>
-
-</html>
+  <b class="teal">{{ row.np or '–' }}</b>
+  <span>{{ row.copies }}</span>
+  {% if tiles %}
+  <span>{{ row.summoned if row.summoned is not none else '–' }}</span>
+  <span>{{ row.totalGet if row.totalGet is not none else '–' }}</span>
+  {% endif %}
+</div>
+{% endfor %}
+<p class="note">{{ '累计包含兑换与赠送，横线表示暂无数据。' if tiles else '宝具等级按本地抽卡次数估算。' }}</p>
+{% else %}<div class="empty">暂无符合条件的从者</div>{% endif %}
+{% endblock %}

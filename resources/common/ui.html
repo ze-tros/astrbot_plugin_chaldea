@@ -1,0 +1,34 @@
+{% macro face(item, size='') -%}
+<span class="face {{ size }}">
+  <span>{{ item.name[:1] or '·' }}</span>
+  {% if item.face %}<img src="{{ item.face }}" alt="" onerror="this.remove()">{% endif %}
+</span>
+{%- endmacro %}
+
+{% macro metric(label, value) -%}
+<div class="metric"><span>{{ label }}</span><b>{{ value }}</b></div>
+{%- endmacro %}
+
+{% macro banner_title(name) -%}
+  {% set title = name.removesuffix('推荐召唤').strip() or name %}
+  {% set campaign, mark, subject = title.partition('」') %}
+  {% if campaign.startswith('「') and mark and subject.strip() %}
+    <span class="phrase">{{ campaign }}」</span> <span class="phrase">{{ subject.strip() }}</span>
+  {% else %}
+    {{ title }}
+  {% endif %}
+{%- endmacro %}
+
+{% macro tag(value) -%}
+{% if value in ('UP', '歪') %}<span class="tag {{ 'off' if value == '歪' }}">{{ value }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro progress(percent) -%}
+<div class="track"><div style="width:{{ percent }}%"></div></div>
+{%- endmacro %}
+
+{% macro warning(incomplete, daily, inferred) -%}
+{% if inferred %}<p class="warning">部分抽卡的卡池归属由记录推断。</p>{% endif %}
+{% if incomplete %}<p class="warning">本地记录不全，实际已垫抽数可能更高。</p>{% endif %}
+{% if daily %}<p class="warning">日替卡池每天 0 点重新计数。</p>{% endif %}
+{%- endmacro %}

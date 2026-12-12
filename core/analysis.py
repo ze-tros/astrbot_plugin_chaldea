@@ -10,7 +10,7 @@ from collections import Counter
 from typing import Any
 
 from .gacha import KIND_EQUIP, KIND_SERVANT
-from .gamedata import GameData
+from .gamedata import Banner, GameData
 
 PITY_THRESHOLD = 330
 """On a limited pickup summon, the 330th summon guarantees a pickup ★5 if none came earlier."""
@@ -97,14 +97,8 @@ def is_five_servant(record: dict[str, Any]) -> bool:
     return record.get("kind") == KIND_SERVANT and _rarity(record) == 5
 
 
-def _infer_banner(chunk: list[dict[str, Any]], game_data: GameData) -> int:
+def _infer_banner(chunk: list[dict[str, Any]], candidates: list[Banner]) -> int:
     """Guess the stone banner a sitting of pulls was made on (``0`` = 常驻 / unknown)."""
-    first_ts, last_ts = _ts(chunk[0]), _ts(chunk[-1])
-    candidates = [
-        banner
-        for banner in game_data.banners
-        if banner.gacha_type == "stone" and banner.opened_at <= first_ts and banner.closed_at > last_ts
-    ]
     if not candidates:
         return 0
 
@@ -136,7 +130,12 @@ def assign_banners(records: list[dict[str, Any]], game_data: GameData) -> list[d
     An explicit ``banner_id`` wins. Records of one sitting without one inherit the explicit id
     used by the rest of that sitting, or otherwise the banner inferred for the sitting.
     """
-    out = ordered_records(records)
+    out = [dict(row) for row in ordered_records(records)]
+    # Both lists are chronological. For sessions without an explicit id, only consider
+    # banners open throughout the session, advancing through the schedule just once.
+    active: list[Banner] = []
+    schedule = iter(game_data.banners)
+    upcoming = next(schedule, None)
     start = 0
     for index in range(1, len(out) + 1):
         boundary = index == len(out) or _ts(out[index]) - _ts(out[index - 1]) > SESSION_GAP_SECONDS
@@ -153,7 +152,13 @@ def assign_banners(records: list[dict[str, Any]], game_data: GameData) -> list[d
                 if record["banner_inferred"]:
                     record["banner_id"] = chosen
         else:
-            inferred = _infer_banner(chunk, game_data)
+            first_ts, last_ts = _ts(chunk[0]), _ts(chunk[-1])
+            while upcoming is not None and upcoming.opened_at <= first_ts:
+                if upcoming.gacha_type == "stone" and upcoming.closed_at > last_ts:
+                    active.append(upcoming)
+                upcoming = next(schedule, None)
+            active = [banner for banner in active if banner.closed_at > last_ts]
+            inferred = _infer_banner(chunk, active)
             for record in chunk:
                 record["banner_id"] = inferred
                 record["banner_inferred"] = True
@@ -250,15 +255,14 @@ def analyze(
     total = counter["total"]
     five_servants = len(five_history)
     avg_five = round(total / five_servants, 1) if five_servants else None
-    target: dict[str, Any] | None = None
-    if target_banner_id and game_data.banner_by_id(target_banner_id):
-        target = pity_progress(ordered, game_data, target_banner_id, tz_offset=tz_offset)
-    elif banners:
-        # the most recent banner that actually has pickup ★5 targets
-        for entry in banners:
-            target = pity_progress(ordered, game_data, entry["banner_id"], tz_offset=tz_offset)
-            if target["targets"]:
-                break
+    # An unassigned pull (id 0) is valid when the data snapshot has no matching banner.
+    # Prefer the newest eligible banner, falling back to a known non-pickup for its note.
+    selected = target_banner_id
+    if not selected or not game_data.banner_by_id(selected):
+        selected = next((row["banner_id"] for row in banners if row["has_pity"]), 0)
+        if not selected:
+            selected = next((row["banner_id"] for row in banners if game_data.banner_by_id(row["banner_id"])), 0)
+    target = pity_progress(ordered, game_data, selected, tz_offset=tz_offset) if selected else None
     return {
         "total": total,
         "five_servants": five_servants,
@@ -424,6 +428,7 @@ def pity_progress(
         base["note"] = "该卡池没有标注 UP 五星从者，不适用确定召唤"
         return base
     chunk = [record for record in ordered if _banner_id(record) == banner.gacha_id]
+    base["inferred"] = any(row.get("banner_inferred") for row in chunk)
     names = {row["svt_id"]: row["name"] for row in targets}
     counter, resets, copies, daily = _count_pity(chunk, banner, set(names), tz_offset)
     base.update(

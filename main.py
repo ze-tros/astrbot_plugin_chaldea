@@ -5,13 +5,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
-import ipaddress
-import json
-import socket
 import time
+import uuid
+from contextlib import asynccontextmanager
+from functools import wraps
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from weakref import WeakValueDictionary
 
 import httpx
 from astrbot.api import AstrBotConfig, logger
@@ -21,8 +21,7 @@ from astrbot.api.star import Context, Star, register
 from astrbot.core.star.filter.custom_filter import CustomFilter
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
-from .core.account import decode_toplogin, is_toplogin
-from .core.analysis import analyze, summarize_for_board
+from .core.analysis import analyze, assign_banners, summarize_for_board
 from .core.bili_auth import STATE_AUTHORIZED, STATE_EXPIRED, BiliAuth, BiliAuthError
 from .core.cards import (
     PLUGIN_VERSION,
@@ -39,17 +38,16 @@ from .core.cards import (
     inventory_text,
     owner_label,
     parse_box_filters,
+    parse_rarity_token,
     parse_resource_args,
     resources_text,
+    split_page,
 )
 from .core.credential_store import CredentialStore, build_credential
-from .core.fgo_cn import FgoClient, server_of, server_label
+from .core.fgo_cn import FgoClient, server_label, server_of
 from .core.gacha import (
-    ImportResult,
     export_payload,
     match_banner,
-    parse_import_payload,
-    parse_record_lines,
     summarize_import,
 )
 from .core.gacha_cards import (
@@ -68,22 +66,26 @@ from .core.gacha_cards import (
     record_text,
     trend_text,
 )
-from .core.gacha_store import GachaStore, SnapshotStore, safe_label, write_json_private
+from .core.gacha_store import GachaStore, SnapshotStore, safe_label
 from .core.gamedata import GameData
 from .core.gamedata_store import GameDataStore
-from .core.render import Renderer
+from .core.import_source import (
+    MAX_SOURCE_BYTES,
+    download,
+    parse_import_text,
+    read_local_file,
+)
+from .core.render import CARD_WIDTH, Renderer
+from .core.storage import write_json_private
 from .core.store import Store
 from .core.sync import sync_account, sync_summary_text
 
 PLUGIN_NAME = "astrbot_plugin_chaldea"
 
-MAX_SOURCE_BYTES = 8 * 1024 * 1024
 DEFAULT_PENDING_FILE_MINUTES = 15
 EXPORT_MAX_AGE_SECONDS = 3600
 WAKE_PREFIXES = "/~/～"
 URL_SCHEMES = ("http://", "https://")
-MAX_REDIRECTS = 3
-REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 
 QR_TIMEOUT = 180
 QR_POLL_INTERVAL = 2
@@ -110,6 +112,25 @@ FOREIGN_SERVER_TEXT = (
     "暂只支持 FGO 国服。请选择安卓 B 服或苹果服：`fgo登录 安卓` / `fgo登录 苹果`"
     "（可加备注名，如 `fgo登录 主号 苹果`）。"
 )
+
+
+class AccountChanged(Exception):
+    """The selected profile was deleted or rebound while the command was waiting."""
+
+
+def _guard_storage(handler):
+    @wraps(handler)
+    async def guarded(self, event):
+        try:
+            async for result in handler(self, event):
+                yield result
+        except AccountChanged:
+            yield event.plain_result("账号已发生变化，请用 `fgo账号` 核对后重试。")
+        except OSError as exc:
+            logger.error("本地数据读写失败 (%s): %s", handler.__name__, type(exc).__name__)
+            yield event.plain_result("操作未完成，请联系管理员检查本地存储文件和权限后重试。")
+
+    return guarded
 
 
 class HasFileFilter(CustomFilter):
@@ -140,7 +161,8 @@ class ChaldeaPlugin(Star):
         self._http: httpx.AsyncClient | None = None
         self._bili_auth: BiliAuth | None = None
         self._fgo_client: FgoClient | None = None
-        self._sync_locks: dict[str, asyncio.Lock] = {}
+        self._owner_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._preparing_logins: set[str] = set()
         # sender -> running QR login poller
         self._login_tasks_by_user: dict[str, asyncio.Task[None]] = {}
         self._login_tasks: set[asyncio.Task[None]] = set()
@@ -165,7 +187,8 @@ class ChaldeaPlugin(Star):
             logger.warning("加载游戏数据失败: %s", exc)
 
     async def terminate(self) -> None:
-        """Cancel background work and release the browser and HTTP pools."""
+        """Cancel background work and release the HTTP pools."""
+        self._preparing_logins.clear()
         for task in list(self._bg_tasks):
             task.cancel()
         if self._bg_tasks:
@@ -176,22 +199,7 @@ class ChaldeaPlugin(Star):
             except asyncio.TimeoutError:
                 logger.debug("等待后台任务退出超时")
         self._bg_tasks.clear()
-        # taken before the pollers finish: each one removes its own entry on completion
-        pending_qrs = list(self._login_qrs.values())
-        for task in list(self._login_tasks):
-            task.cancel()
-        if self._login_tasks:
-            try:
-                await asyncio.wait_for(
-                    asyncio.gather(*self._login_tasks, return_exceptions=True), timeout=3.0
-                )
-            except asyncio.TimeoutError:
-                logger.debug("等待扫码登录任务退出超时")
-        for event, message_id, marker in pending_qrs:
-            # a poller cancelled before it first ran never reached its own recall
-            if not marker["recalled"]:
-                marker["recalled"] = True
-                await self._recall(event, message_id)
+        await self._stop_logins(list(self._login_tasks))
         self._login_tasks.clear()
         self._login_tasks_by_user.clear()
         self._login_qrs.clear()
@@ -261,6 +269,10 @@ class ChaldeaPlugin(Star):
     def _args(event: AstrMessageEvent) -> list[str]:
         return ChaldeaPlugin._rest(event).split()
 
+    @classmethod
+    def _page(cls, event: AstrMessageEvent) -> int:
+        return split_page(cls._args(event))[0]
+
     @staticmethod
     def _rest(event: AstrMessageEvent) -> str:
         parts = (event.message_str or "").strip().split(maxsplit=1)
@@ -321,11 +333,14 @@ class ChaldeaPlugin(Star):
         template: str,
         ctx: dict[str, Any],
         fallback_text_fn: Any,
-        viewport_width: int = 1100,
     ) -> Any:
-        image = await self._ensure_renderer().render_html(
-            template, ctx, viewport_width=viewport_width
-        )
+        try:
+            image = await self._ensure_renderer().render_html(
+                template, ctx, viewport_width=CARD_WIDTH
+            )
+        except OSError as exc:
+            logger.warning("无法访问图片缓存 (%s)", type(exc).__name__)
+            image = None
         if image is None:
             logger.warning("模板 %s 渲染失败，已回退文本输出", template)
             return event.plain_result(fallback_text_fn(ctx))
@@ -333,8 +348,10 @@ class ChaldeaPlugin(Star):
 
     def _get_http(self) -> httpx.AsyncClient:
         if self._http is None:
-            # redirects are followed manually so that every hop is checked with _is_public_url
-            self._http = httpx.AsyncClient(timeout=30.0, follow_redirects=False)
+            # IP-pinned imports must not reuse TLS connections between different hosts.
+            self._http = httpx.AsyncClient(
+                timeout=30.0, trust_env=False, limits=httpx.Limits(max_keepalive_connections=0)
+            )
         return self._http
 
     def _discard_pending_files(self, sender: str | None = None) -> None:
@@ -359,9 +376,9 @@ class ChaldeaPlugin(Star):
             return await self._read_file_segment(segment)
         text = (payload or "").strip()
         if text.casefold().startswith(URL_SCHEMES):
-            return await self._download(text)
+            return await download(self._get_http(), text)
         if text:
-            if len(text) > MAX_SOURCE_BYTES:
+            if len(text.encode("utf-8")) > MAX_SOURCE_BYTES:
                 return None, "内容过长，请改用文件导入。"
             return text, ""
         sender = event.get_sender_id()
@@ -372,7 +389,7 @@ class ChaldeaPlugin(Star):
         if pending:
             self._pending_files.pop(sender, None)
             try:
-                return await asyncio.to_thread(self._read_local_file, pending[1])
+                return await asyncio.to_thread(read_local_file, pending[1])
             finally:
                 if pending[3]:
                     self._delete_file(pending[1])
@@ -383,63 +400,16 @@ class ChaldeaPlugin(Star):
         try:
             path = await segment.get_file()
         except Exception as exc:  # noqa: BLE001
-            return None, f"获取文件失败：{exc}"
+            logger.warning("获取文件失败 (%s)", type(exc).__name__)
+            return None, "获取文件失败，请重新发送文件。"
         if not path:
             return None, "无法读取文件内容。"
         try:
-            return await asyncio.to_thread(self._read_local_file, path)
+            return await asyncio.to_thread(read_local_file, path)
         finally:
             # Downloads land in AstrBot's temp dir; account data should not linger there.
             if downloaded:
-                try:
-                    Path(path).unlink(missing_ok=True)
-                except OSError:
-                    pass
-
-    @staticmethod
-    def _read_local_file(path: str) -> tuple[str | None, str]:
-        try:
-            target = Path(path)
-            if target.stat().st_size > MAX_SOURCE_BYTES:
-                return None, "文件过大（上限 8MB）。"
-            return target.read_text(encoding="utf-8-sig", errors="replace"), ""
-        except OSError as exc:
-            return None, f"读取文件失败：{exc}"
-
-    async def _download(self, url: str) -> tuple[str | None, str]:
-        """Fetch a user-supplied link, re-checking every redirect hop against private ranges."""
-        current = url
-        for _ in range(MAX_REDIRECTS + 1):
-            if not await asyncio.to_thread(self._is_public_url, current):
-                return None, "仅支持公网 http(s) 链接。"
-            try:
-                resp = await self._get_http().get(current)
-            except httpx.HTTPError as exc:
-                return None, f"下载失败：{exc}"
-            if resp.status_code not in REDIRECT_STATUSES:
-                break
-            location = resp.headers.get("location")
-            if not location:
-                return None, "下载失败：链接发生了无效的跳转。"
-            current = urljoin(current, location)
-        else:
-            return None, "下载失败：链接跳转次数过多。"
-        if resp.status_code >= 400:
-            return None, f"下载失败：HTTP {resp.status_code}。"
-        if len(resp.content) > MAX_SOURCE_BYTES:
-            return None, "文件过大（上限 8MB）。"
-        return resp.content.decode("utf-8-sig", errors="replace"), ""
-
-    @staticmethod
-    def _is_public_url(url: str) -> bool:
-        parsed = urlparse(url)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            return False
-        try:
-            infos = socket.getaddrinfo(parsed.hostname, None)
-        except OSError:
-            return False
-        return all(ipaddress.ip_address(info[4][0]).is_global for info in infos)
+                self._delete_file(path)
 
     # ── help ──────────────────────────────────────────────────────────────
 
@@ -447,12 +417,13 @@ class ChaldeaPlugin(Star):
     async def show_help(self, event: AstrMessageEvent):
         """Show the command overview card."""
         yield await self._reply_card(
-            event, "help/help.html", build_help_context(), lambda _ctx: help_text()
+            event, "help/help.html", build_help_context(self._page(event)), help_text
         )
 
     # ── accounts ──────────────────────────────────────────────────────────
 
     @filter.command("fgo账号")
+    @_guard_storage
     async def list_accounts(self, event: AstrMessageEvent):
         """List bound FGO accounts with their snapshot/record status."""
         user = await self.store.get_user(event.get_sender_id())
@@ -472,6 +443,7 @@ class ChaldeaPlugin(Star):
         yield event.plain_result(account_list_text(user, status))
 
     @filter.command("fgo登录", alias={"fgo绑定", "fgo绑定账号", "fgo扫码登录"})
+    @_guard_storage
     async def login(self, event: AstrMessageEvent):
         """Bind a 国服 account by scanning a B 站 login QR code: ``fgo登录 [名称] [安卓/苹果]``."""
         tokens = self._args(event)
@@ -490,31 +462,45 @@ class ChaldeaPlugin(Star):
 
         sender = event.get_sender_id()
         await self.store.touch_umo(sender, event.unified_msg_origin)
-        # a new fgo登录 replaces this sender's unfinished QR session
-        old_task = self._login_tasks_by_user.pop(sender, None)
-        if old_task and not old_task.done():
-            old_task.cancel()
-        if len(self._login_tasks) >= MAX_PENDING_LOGINS:
+        if sender in self._preparing_logins:
+            yield event.plain_result("正在获取登录二维码，请稍候。")
+            return
+        active = self._preparing_logins | self._login_tasks_by_user.keys()
+        if sender not in active and len(active) >= MAX_PENDING_LOGINS:
             yield event.plain_result("当前扫码登录的会话较多，请稍后再试。")
             return
+        # Reserve the slot before the first network await, including the QR delivery.
+        self._preparing_logins.add(sender)
+        try:
+            reply = await self._start_login(event, sender, server, name)
+        finally:
+            self._preparing_logins.discard(sender)
+        if reply is not None:
+            yield reply
+
+    async def _start_login(self, event: AstrMessageEvent, sender: str, server: str, name: str):
+        old_task = self._login_tasks_by_user.get(sender)
+        if old_task is not None:
+            await self._stop_logins([old_task])
+        if sender not in self._preparing_logins:
+            return None
         try:
             qr = await self._get_auth().create_qr()
         except BiliAuthError as exc:
-            yield event.plain_result(f"获取二维码失败：{exc}")
-            return
+            return event.plain_result(f"获取二维码失败：{exc}")
+        if sender not in self._preparing_logins:
+            return None
         try:
             png = self._qr_png(qr["url"])
         except Exception as exc:  # noqa: BLE001
             logger.warning("生成登录二维码失败: %s", exc)
-            yield event.plain_result("生成二维码失败，请稍后重试。")
-            return
+            return event.plain_result("生成二维码失败，请稍后重试。")
 
         prompt = QR_PROMPT + ("" if event.is_private_chat() else GROUP_QR_WARNING)
         sent, message_id = await self._send_qr_raw(event, png, prompt)
-        if sent:
-            event.stop_event()
-        else:
-            yield event.chain_result([Plain(prompt), Image.fromBytes(png)])
+        if sender not in self._preparing_logins:
+            await self._recall(event, message_id)
+            return None
 
         marker = {"recalled": False}
         task = asyncio.create_task(
@@ -526,6 +512,28 @@ class ChaldeaPlugin(Star):
         self._login_tasks_by_user[sender] = task
         self._login_qrs[task] = (event, message_id, marker)
         task.add_done_callback(self._drop_login_task)
+        if sent:
+            event.stop_event()
+            return None
+        return event.chain_result([Plain(prompt), Image.fromBytes(png)])
+
+    async def _stop_logins(self, tasks: list[asyncio.Task[None]]) -> None:
+        """Cancel and recall on both QR replacement and plugin shutdown."""
+        if not tasks:
+            return
+        # Pollers remove their QR from the mapping when they finish.
+        pending = [self._login_qrs[task] for task in tasks if task in self._login_qrs]
+        for task in tasks:
+            task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=3.0)
+        except asyncio.TimeoutError:
+            logger.debug("等待扫码登录任务退出超时")
+        for event, message_id, marker in pending:
+            # A poller cancelled before it first ran never reached its own recall.
+            if not marker["recalled"]:
+                marker["recalled"] = True
+                await self._recall(event, message_id)
 
     def _drop_login_task(self, task: asyncio.Task[None]) -> None:
         self._login_tasks.discard(task)
@@ -581,6 +589,12 @@ class ChaldeaPlugin(Star):
         self, owner: str, auth: dict[str, Any], server: str, name: str, umo: str
     ) -> str:
         """Store the new credential, attach it to an account profile and run the first sync."""
+        async with self._owner_lock(owner):
+            return await self._bind_and_sync(owner, auth, server, name, umo)
+
+    async def _bind_and_sync(
+        self, owner: str, auth: dict[str, Any], server: str, name: str, umo: str
+    ) -> str:
         try:
             credential = build_credential(auth, server=server)
         except ValueError as exc:
@@ -619,59 +633,72 @@ class ChaldeaPlugin(Star):
             account = await self.store.update_account(owner, account["key"], name=name) or account
         await self.credential_store.put(owner, account["key"], credential)
         await self.store.set_primary(owner, account["key"])
-        return await self._sync_and_report(owner, account)
+        return await self._sync_locked(owner, account)
 
-    def _sync_lock(self, owner: str, account_key: str) -> asyncio.Lock:
-        lock = self._sync_locks.get(f"{owner}|{account_key}")
-        if lock is None:
-            lock = asyncio.Lock()
-            self._sync_locks[f"{owner}|{account_key}"] = lock
-        return lock
+    def _owner_lock(self, owner: str) -> asyncio.Lock:
+        # Binding, switching credentials, deleting and syncing share one user's files.
+        return self._owner_locks.setdefault(owner, asyncio.Lock())
+
+    @asynccontextmanager
+    async def _account_write(self, owner: str, account: dict[str, Any]):
+        async with self._owner_lock(owner):
+            user = await self.store.get_user(owner)
+            identity = ("key", "profile_id", "server", "bili_uid")
+            for current in (user or {}).get("accounts", []):
+                if all(current.get(k) == account.get(k) for k in identity):
+                    yield current
+                    return
+            raise AccountChanged
 
     async def _sync_and_report(self, owner: str, account: dict[str, Any]) -> str:
-        """Log into the game with the stored credential and bring the local data up to date."""
+        async with self._account_write(owner, account) as current:
+            return await self._sync_locked(owner, current)
+
+    async def _sync_locked(self, owner: str, account: dict[str, Any]) -> str:
         credential = await self.credential_store.get(owner, account["key"])
         if not credential:
             return "该账号还没有扫码登录，发送 `fgo登录` 绑定。"
+        if (credential["uid"], credential["server"]) != (account["bili_uid"], account["server"]):
+            return "登录凭据与账号不匹配，请重新扫码登录。"
         game_data = await self._game_data()
         if game_data.is_empty():
             return "游戏数据尚未就绪，请稍后发送 `fgo同步`。"
-        async with self._sync_lock(owner, account["key"]):
-            client = self._get_client()
-            await client.refresh_app_version()
+        client = self._get_client()
+        await client.refresh_app_version()
 
-            async def put_snapshot(snapshot: dict[str, Any]) -> None:
-                await self.snapshot_store.put(owner, account["key"], snapshot)
+        async def put_snapshot(snapshot: dict[str, Any]) -> None:
+            await self.snapshot_store.put(owner, account["key"], snapshot)
 
-            try:
-                result = await sync_account(
-                    client,
-                    credential,
-                    game_data,
-                    put_snapshot=put_snapshot,
-                    gacha_store=self.gacha_store,
-                    owner=owner,
-                    account_key=account["key"],
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("同步账号数据失败")
-                return f"同步失败：{type(exc).__name__}，请稍后发送 `fgo同步` 重试。"
-            if result.logged_in:
-                await self.credential_store.touch(owner, account["key"], last_login_at=int(time.time()))
-                # which tables the game sent and how many rows each has (names and counts only)
-                logger.info(
-                    "toplogin 响应表（行数）: %s",
-                    " ".join(f"{name}={size}" for name, size in sorted(result.tables.items())),
-                )
-                await self.store.update_account(
-                    owner,
-                    account["key"],
-                    master=result.master_name,
-                    uid=result.friend_code or account.get("uid", ""),
-                )
-            return sync_summary_text(result, account_name=str(account.get("name") or ""))
+        try:
+            result = await sync_account(
+                client,
+                credential,
+                game_data,
+                put_snapshot=put_snapshot,
+                gacha_store=self.gacha_store,
+                owner=owner,
+                account_key=account["key"],
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("同步账号数据失败")
+            return f"同步失败：{type(exc).__name__}，请稍后发送 `fgo同步` 重试。"
+        if result.logged_in:
+            await self.credential_store.touch(owner, account["key"], last_login_at=int(time.time()))
+            # which tables the game sent and how many rows each has (names and counts only)
+            logger.info(
+                "toplogin 响应表（行数）: %s",
+                " ".join(f"{name}={size}" for name, size in sorted(result.tables.items())),
+            )
+            await self.store.update_account(
+                owner,
+                account["key"],
+                master=result.master_name,
+                uid=result.friend_code or account.get("uid", ""),
+            )
+        return sync_summary_text(result, account_name=str(account.get("name") or ""))
 
     @filter.command("fgo同步", alias={"fgo刷新", "fgo同步记录"})
+    @_guard_storage
     async def sync_now(self, event: AstrMessageEvent):
         """Log into the game again and refresh account data and the summon history."""
         account, error = await self._resolve_account(event)
@@ -734,46 +761,48 @@ class ChaldeaPlugin(Star):
         except Exception as exc:  # noqa: BLE001
             logger.warning("发送消息失败 (%s): %s", umo, exc)
 
-    @filter.command("fgo切换账号")
-    async def switch_account(self, event: AstrMessageEvent):
-        """Switch the active account by its list index."""
+    async def _indexed_account(
+        self, event: AstrMessageEvent
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Resolve a one-based position in the sender's account list."""
         args = self._args(event)
         user = await self.store.get_user(event.get_sender_id())
         if not user or not user.get("accounts"):
-            yield event.plain_result(NO_ACCOUNT_TEXT)
-            return
+            return None, NO_ACCOUNT_TEXT
         index = self._parse_index(args[0] if args else "")
         if index is None or not 0 <= index < len(user["accounts"]):
-            yield event.plain_result(
-                f"序号无效。发送 `fgo账号` 查看序号（1-{len(user['accounts'])}）。"
-            )
+            return None, f"序号无效。发送 `fgo账号` 查看序号（1-{len(user['accounts'])}）。"
+        return user["accounts"][index], ""
+
+    @filter.command("fgo切换账号")
+    @_guard_storage
+    async def switch_account(self, event: AstrMessageEvent):
+        """Switch the active account by its list index."""
+        target, error = await self._indexed_account(event)
+        if target is None:
+            yield event.plain_result(error)
             return
-        target = user["accounts"][index]
-        await self.store.set_primary(event.get_sender_id(), target["key"])
+        owner = event.get_sender_id()
+        async with self._account_write(owner, target) as current:
+            await self.store.set_primary(owner, current["key"])
         yield event.plain_result(
-            f"已切换到 {target.get('name') or '未命名'}（{self._account_server_text(target)}）。"
+            f"已切换到 {current.get('name') or '未命名'}（{self._account_server_text(current)}）。"
         )
 
     @filter.command("fgo删除账号")
+    @_guard_storage
     async def delete_account(self, event: AstrMessageEvent):
         """Delete an account profile together with its login credential, snapshot and gacha records."""
-        args = self._args(event)
-        user = await self.store.get_user(event.get_sender_id())
-        if not user or not user.get("accounts"):
-            yield event.plain_result(NO_ACCOUNT_TEXT)
+        target, error = await self._indexed_account(event)
+        if target is None:
+            yield event.plain_result(error)
             return
-        index = self._parse_index(args[0] if args else "")
-        if index is None or not 0 <= index < len(user["accounts"]):
-            yield event.plain_result(
-                f"序号无效。发送 `fgo账号` 查看序号（1-{len(user['accounts'])}）。"
-            )
-            return
-        target = user["accounts"][index]
         owner = event.get_sender_id()
-        await self.gacha_store.clear(owner, target["key"])
-        await self.snapshot_store.clear(owner, target["key"])
-        await self.credential_store.delete(owner, target["key"])
-        await self.store.remove_account(owner, target["key"])
+        async with self._account_write(owner, target):
+            await self.credential_store.delete(owner, target["key"])
+            await self.gacha_store.clear(owner, target["key"])
+            await self.snapshot_store.clear(owner, target["key"])
+            await self.store.remove_account(owner, target["key"])
         yield event.plain_result(
             f"已删除 {target.get('name') or '未命名'}、其登录凭据及本地数据。"
         )
@@ -790,6 +819,7 @@ class ChaldeaPlugin(Star):
         return NO_SNAPSHOT_TEXT
 
     @filter.command("fgo改名")
+    @_guard_storage
     async def rename_account(self, event: AstrMessageEvent):
         """Rename the active account profile."""
         name = self._rest(event).strip()
@@ -800,10 +830,13 @@ class ChaldeaPlugin(Star):
         if account is None:
             yield event.plain_result(error)
             return
-        await self.store.update_account(event.get_sender_id(), account["key"], name=name)
+        owner = event.get_sender_id()
+        async with self._account_write(owner, account):
+            await self.store.update_account(owner, account["key"], name=name)
         yield event.plain_result(f"当前账号已改名为 {name[:24]}。")
 
     @filter.command("fgo资源")
+    @_guard_storage
     async def resources(self, event: AstrMessageEvent):
         """Resources of the last sync: ``fgo资源``; a manual note: ``fgo资源 圣晶石 1200 呼符 30``."""
         account, error = await self._resolve_account(event)
@@ -813,7 +846,8 @@ class ChaldeaPlugin(Star):
         owner = event.get_sender_id()
         patch = parse_resource_args(self._args(event))
         if patch:
-            account = await self.store.update_resources(owner, account["key"], patch) or account
+            async with self._account_write(owner, account):
+                account = await self.store.update_resources(owner, account["key"], patch) or account
         snapshot = await self.snapshot_store.get(owner, account["key"])
         yield event.plain_result(
             resources_text(account, snapshot, missing=self._no_snapshot_text(account))
@@ -841,7 +875,7 @@ class ChaldeaPlugin(Star):
             try:
                 path = await segment.get_file()
             except Exception as exc:  # noqa: BLE001
-                logger.warning("接收文件失败: %s", exc)
+                logger.warning("接收文件失败 (%s)", type(exc).__name__)
                 continue
             if not path:
                 continue
@@ -855,6 +889,7 @@ class ChaldeaPlugin(Star):
             return
 
     @filter.command("fgo信息", alias={"fgo账号信息"})
+    @_guard_storage
     async def show_info(self, event: AstrMessageEvent):
         """Master overview from the last synced account data."""
         account, error = await self._resolve_account(event)
@@ -876,6 +911,7 @@ class ChaldeaPlugin(Star):
         yield await self._reply_card(event, "account/account.html", ctx, account_text)
 
     @filter.command("fgo从者箱", alias={"fgo从者列表", "fgo箱子"})
+    @_guard_storage
     async def show_box(self, event: AstrMessageEvent):
         """Servant box of the synced account data, with optional filters and paging."""
         account, error = await self._resolve_account(event)
@@ -899,6 +935,7 @@ class ChaldeaPlugin(Star):
         yield await self._reply_card(event, "box/box.html", ctx, box_text)
 
     @filter.command("fgo素材", alias={"fgo库存", "fgo材料"})
+    @_guard_storage
     async def show_inventory(self, event: AstrMessageEvent):
         """Materials and pieces held in the synced account data."""
         account, error = await self._resolve_account(event)
@@ -910,16 +947,13 @@ class ChaldeaPlugin(Star):
             yield event.plain_result(self._no_snapshot_text(account))
             return
         game_data = await self._game_data()
-        category, page = "", 1
-        for token in self._args(event):
-            if token.isdigit():
-                page = int(token)
-            else:
-                category = _inventory_category(token)
+        page, filters = split_page(self._args(event))
+        category = _inventory_category(filters[-1]) if filters else ""
         ctx = build_inventory_context(snapshot, game_data, category=category, page=page)
         yield await self._reply_card(event, "inventory/inventory.html", ctx, inventory_text)
 
     @filter.command("fgo卡池统计")
+    @_guard_storage
     async def show_gacha_counts(self, event: AstrMessageEvent):
         """Per-banner summon counters recorded by the game, with the ★5 servants each banner gave."""
         account, error = await self._resolve_account(event)
@@ -930,12 +964,11 @@ class ChaldeaPlugin(Star):
         if not snapshot:
             yield event.plain_result(self._no_snapshot_text(account))
             return
-        game_data = await self._game_data()
-        records, _data = await self._load_records(event, account)
-        tokens = self._args(event)
-        page = next((int(token) for token in tokens if token.isdigit()), 1)
+        records, game_data = await self._load_records(event, account)
+        page, tokens = split_page(self._args(event))
+        assigned = await asyncio.to_thread(assign_banners, records, game_data)
         ctx = build_gacha_counts_context(
-            snapshot, game_data, page=page, most="最多" in tokens, records=analyze(records, game_data)["records"]
+            snapshot, game_data, page=page, most="最多" in tokens, records=assigned
         )
         yield await self._reply_card(
             event, "gacha-counts/gacha-counts.html", ctx, gacha_counts_text
@@ -944,6 +977,7 @@ class ChaldeaPlugin(Star):
     # ── gacha records ─────────────────────────────────────────────────────
 
     @filter.command("fgo导入", alias={"fgo导入记录", "fgo记录导入"})
+    @_guard_storage
     async def import_records(self, event: AstrMessageEvent):
         """Import summons: text lines, JSON, a URL, or a file sent beforehand."""
         account, error = await self._resolve_account(event)
@@ -962,7 +996,11 @@ class ChaldeaPlugin(Star):
             )
             return
         game_data = await self._game_data()
-        parsed = self._parse_import_text(text, game_data)
+        try:
+            parsed = await asyncio.to_thread(parse_import_text, text, game_data)
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            yield event.plain_result("记录格式无效，请检查文件内容和数值范围。")
+            return
         if isinstance(parsed, str):
             yield event.plain_result(parsed)
             return
@@ -971,29 +1009,10 @@ class ChaldeaPlugin(Star):
             lines.extend(f"· {item}" for item in parsed.errors[:6])
             yield event.plain_result("\n".join(lines))
             return
-        added, total = await self.gacha_store.merge(
-            event.get_sender_id(), account["key"], parsed.records
-        )
+        owner = event.get_sender_id()
+        async with self._account_write(owner, account):
+            added, total = await self.gacha_store.merge(owner, account["key"], parsed.records)
         yield event.plain_result(summarize_import(parsed, added=added, total=total))
-
-    @staticmethod
-    def _parse_import_text(text: str, game_data: GameData) -> ImportResult | str:
-        stripped = text.strip()
-        now = int(time.time())
-        data: Any = None
-        try:
-            data = json.loads(stripped)
-        except ValueError:
-            if not stripped.startswith(("{", "[")):
-                data = decode_toplogin(stripped)
-        if isinstance(data, dict) and is_toplogin(data):
-            parsed = parse_import_payload(data, game_data, now=now, source="snapshot")
-            if not parsed.records:
-                return "这是 toplogin 账号数据文件，里面没有召唤履历。账号信息在 `fgo登录` 后会自动同步。"
-            return parsed
-        if data is not None:
-            return parse_import_payload(data, game_data, now=now)
-        return parse_record_lines(stripped, game_data, now=now)
 
     async def _load_records(
         self, event: AstrMessageEvent, account: dict[str, Any]
@@ -1002,13 +1021,13 @@ class ChaldeaPlugin(Star):
         game_data = await self._game_data()
         return data.get("records") or [], game_data
 
-    async def _game_pulls(
-        self, event: AstrMessageEvent, account: dict[str, Any], banner_id: int
+    @staticmethod
+    def _game_pulls(
+        snapshot: dict[str, Any] | None, banner_id: int
     ) -> int | None:
         """Summon count the game itself recorded for ``banner_id`` (from the snapshot)."""
         if not banner_id:
             return None
-        snapshot = await self.snapshot_store.get(event.get_sender_id(), account["key"])
         for entry in (snapshot or {}).get("gacha_counts") or []:
             if int(entry.get("gacha_id") or 0) == int(banner_id):
                 return int(entry.get("num") or 0)
@@ -1022,7 +1041,8 @@ class ChaldeaPlugin(Star):
         if not records:
             return None
         return (
-            analyze(
+            await asyncio.to_thread(
+                analyze,
                 records,
                 game_data,
                 target_banner_id=int(account.get("target_banner") or 0),
@@ -1031,6 +1051,7 @@ class ChaldeaPlugin(Star):
         )
 
     @filter.command("fgo抽卡", alias={"fgo抽卡分析", "fgo统计"})
+    @_guard_storage
     async def show_analysis(self, event: AstrMessageEvent):
         """Gacha analysis: whole-account totals, per-banner stats, 5★ history and 确定召唤 progress.
 
@@ -1046,17 +1067,19 @@ class ChaldeaPlugin(Star):
             yield event.plain_result(NO_RECORDS_TEXT)
             return
         result, game_data = analyzed
-        target_id = int(((result.get("target") or {}).get("banner_id")) or 0)
+        target_id = int((result.get("target") or {}).get("banner_id") or 0)
+        snapshot = await self.snapshot_store.get(event.get_sender_id(), account["key"])
         ctx = build_analysis_context(
             result,
             await self._card_account(event, account),
             game_data,
-            game_pulls=await self._game_pulls(event, account, target_id),
-            snapshot=await self.snapshot_store.get(event.get_sender_id(), account["key"]),
+            game_pulls=self._game_pulls(snapshot, target_id),
+            snapshot=snapshot,
         )
         yield await self._reply_card(event, "gacha/analysis.html", ctx, analysis_text)
 
     @filter.command("fgo保底", alias={"fgo确定召唤"})
+    @_guard_storage
     async def show_pity(self, event: AstrMessageEvent):
         """确定召唤 (330) progress of the target banner, as the game itself counts it."""
         account, error = await self._resolve_account(event)
@@ -1068,17 +1091,19 @@ class ChaldeaPlugin(Star):
             yield event.plain_result(NO_RECORDS_TEXT)
             return
         result, game_data = analyzed
-        target_id = int(((result.get("target") or {}).get("banner_id")) or 0)
+        target_id = int((result.get("target") or {}).get("banner_id") or 0)
+        snapshot = await self.snapshot_store.get(event.get_sender_id(), account["key"])
         ctx = build_pity_context(
             result,
             await self._card_account(event, account),
-            game_pulls=await self._game_pulls(event, account, target_id),
-            snapshot=await self.snapshot_store.get(event.get_sender_id(), account["key"]),
+            game_pulls=self._game_pulls(snapshot, target_id),
+            snapshot=snapshot,
             game_data=game_data,
         )
         yield await self._reply_card(event, "gacha/pity.html", ctx, pity_text)
 
     @filter.command("fgo目标")
+    @_guard_storage
     async def set_target(self, event: AstrMessageEvent):
         """Pin the banner whose 确定召唤 progress is shown: ``fgo目标 5003754`` or part of its name."""
         account, error = await self._resolve_account(event)
@@ -1094,19 +1119,21 @@ class ChaldeaPlugin(Star):
                 + "\n设置：`fgo目标 卡池ID或名称` · 取消：`fgo目标 清除`"
             )
             return
-        if query in ("清除", "取消", "重置", "0"):
-            await self.store.update_account(event.get_sender_id(), account["key"], target_banner=0)
-            yield event.plain_result("已清除目标卡池，将自动使用最近的卡池。")
-            return
-        banner_id = match_banner(game_data, query)
-        banner = game_data.banner_by_id(banner_id) if banner_id else None
-        if banner is None:
+        clear = query in ("清除", "取消", "重置", "0")
+        banner = None if clear else game_data.banner_by_id(match_banner(game_data, query))
+        if not clear and banner is None:
             yield event.plain_result("没有找到这个卡池。可用 `fgo卡池` 查看当前卡池，或直接输入卡池 ID（如 5003754）。")
             return
-        await self.store.update_account(event.get_sender_id(), account["key"], target_banner=banner.gacha_id)
-        yield event.plain_result(f"目标卡池已设为：{banner.gacha_id} {banner.display_name}")
+        owner = event.get_sender_id()
+        async with self._account_write(owner, account):
+            await self.store.update_account(owner, account["key"], target_banner=banner.gacha_id if banner else 0)
+        if banner is None:
+            yield event.plain_result("已清除目标卡池，将自动使用最近的卡池。")
+        else:
+            yield event.plain_result(f"目标卡池已设为：{banner.gacha_id} {banner.display_name}")
 
     @filter.command("fgo记录", alias={"fgo抽卡记录", "fgo记录列表"})
+    @_guard_storage
     async def show_records(self, event: AstrMessageEvent):
         """Paginated pull-by-pull list, newest first; optional ``N星`` filter.
 
@@ -1122,25 +1149,20 @@ class ChaldeaPlugin(Star):
         if not records and not snapshot:
             yield event.plain_result(NO_RECORDS_TEXT)
             return
-        page, rarity = 1, None
-        for token in self._args(event):
-            if token.isdigit():
-                page = int(token)
-            else:
-                stars = [ch for ch in token if ch in "★☆⋆✦✧"]
-                if stars:
-                    rarity = min(5, len(stars))
-                elif token.endswith("星") and token[:-1].isdigit():
-                    rarity = int(token[:-1])
-        result = analyze(records, game_data)
-        ctx = build_record_context(
-            result, await self._card_account(event, account), game_data, page=page, rarity=rarity, snapshot=snapshot
+        page, filters = split_page(self._args(event))
+        rarity = next((r for r in map(parse_rarity_token, reversed(filters)) if r is not None), None)
+        assigned = await asyncio.to_thread(assign_banners, records, game_data)
+        ctx = await asyncio.to_thread(
+            build_record_context,
+            {"records": assigned}, await self._card_account(event, account), game_data,
+            page=page, rarity=rarity, snapshot=snapshot,
         )
         yield await self._reply_card(
-            event, "gacha/records.html", ctx, record_text, viewport_width=760
+            event, "gacha/records.html", ctx, record_text
         )
 
     @filter.command("fgo五星", alias={"fgo召唤统计"})
+    @_guard_storage
     async def show_five(self, event: AstrMessageEvent):
         """5★ (``4星``: ★4+) servants with the copies held and ever obtained, plus summon totals.
 
@@ -1157,15 +1179,10 @@ class ChaldeaPlugin(Star):
         if not snapshot and not records:
             yield event.plain_result(NO_RECORDS_TEXT)
             return
-        page, min_rarity = 1, 5
-        for token in self._args(event):
-            if token.isdigit():
-                page = int(token)
-            elif "4" in token:
-                min_rarity = 4
-        result = analyze(records, game_data) if records else {"records": []}
+        page, filters = split_page(self._args(event))
+        min_rarity = 4 if any(parse_rarity_token(t) == 4 for t in filters) else 5
         ctx = build_five_context(
-            result,
+            {"records": records},
             await self._card_account(event, account),
             game_data,
             page=page,
@@ -1175,6 +1192,7 @@ class ChaldeaPlugin(Star):
         yield await self._reply_card(event, "gacha/five.html", ctx, five_text)
 
     @filter.command("fgo走势", alias={"fgo出率走势", "fgo出率曲线", "fgo曲线"})
+    @_guard_storage
     async def show_trend(self, event: AstrMessageEvent):
         """Cumulative 5★ servant rate over the account's summons, against the expected 1%.
 
@@ -1192,7 +1210,7 @@ class ChaldeaPlugin(Star):
         if not records and (not snapshot or not include_history):
             yield event.plain_result(NO_RECORDS_TEXT)
             return
-        result = analyze(records, game_data)
+        result = await asyncio.to_thread(analyze, records, game_data)
         ctx = build_trend_context(
             result,
             await self._card_account(event, account),
@@ -1203,6 +1221,7 @@ class ChaldeaPlugin(Star):
         yield await self._reply_card(event, "gacha/trend.html", ctx, trend_text)
 
     @filter.command("fgo导出", alias={"fgo导出记录"})
+    @_guard_storage
     async def export_records(self, event: AstrMessageEvent):
         """Export the account's gacha records as a JSON file."""
         account, error = await self._resolve_account(event)
@@ -1218,7 +1237,7 @@ class ChaldeaPlugin(Star):
         export_dir.mkdir(parents=True, exist_ok=True)
         self._prune_exports(export_dir)
         stamp = time.strftime("%Y%m%d_%H%M%S")
-        target = export_dir / f"fgo_records_{safe_label(account.get('name') or 'account')}_{stamp}.json"
+        target = export_dir / f"fgo_records_{safe_label(account.get('name') or 'account')}_{stamp}_{uuid.uuid4().hex}.json"
         payload = export_payload(account, records)
         await asyncio.to_thread(write_json_private, target, payload)
         yield event.chain_result([File(name=target.name, file=str(target))])
@@ -1234,13 +1253,16 @@ class ChaldeaPlugin(Star):
                 pass
 
     @filter.command("fgo清空记录", alias={"fgo抽卡重置"})
+    @_guard_storage
     async def clear_records(self, event: AstrMessageEvent):
         """Delete the active account's local gacha records."""
         account, error = await self._resolve_account(event)
         if account is None:
             yield event.plain_result(error)
             return
-        cleared = await self.gacha_store.clear(event.get_sender_id(), account["key"])
+        owner = event.get_sender_id()
+        async with self._account_write(owner, account):
+            cleared = await self.gacha_store.clear(owner, account["key"])
         name = account.get("name") or "当前账号"
         if cleared:
             yield event.plain_result(f"已清空 {name} 的本地抽卡记录。")
@@ -1262,10 +1284,12 @@ class ChaldeaPlugin(Star):
         return any(umo.endswith(suffix) for umo in cls._user_omos(user))
 
     @filter.command("fgo欧非榜", alias={"fgo抽卡榜", "fgo群抽卡榜"})
+    @_guard_storage
     async def show_board(self, event: AstrMessageEvent):
         """Luck leaderboard over the synced / imported records of this group (or the caller)."""
         users = await self.store.all_users()
         group_id = event.get_group_id()
+        game_data = None
         entries: list[dict[str, Any]] = []
         for owner, user in users.items():
             if not isinstance(user, dict):
@@ -1286,8 +1310,11 @@ class ChaldeaPlugin(Star):
             records = data.get("records") or []
             if not records:
                 continue
-            game_data = await self._game_data()
-            summary = summarize_for_board(account.get("master") or account.get("name") or owner, records, game_data)
+            if game_data is None:
+                game_data = await self._game_data()
+            summary = await asyncio.to_thread(
+                summarize_for_board, account.get("master") or account.get("name") or owner, records, game_data
+            )
             if summary:
                 entries.append(summary)
         scope = "本群" if group_id else "个人"
@@ -1296,7 +1323,7 @@ class ChaldeaPlugin(Star):
                 f"{scope}暂无抽卡记录。`fgo登录` 后会自动同步召唤履历，也可以用 `fgo导入` 添加。"
             )
             return
-        ctx = build_board_context(entries, scope_label=scope)
+        ctx = build_board_context(entries, scope_label=scope, page=self._page(event))
         yield await self._reply_card(event, "gacha/board.html", ctx, board_text)
 
     # ── public data ───────────────────────────────────────────────────────
@@ -1308,7 +1335,7 @@ class ChaldeaPlugin(Star):
         if game_data.is_empty():
             yield event.plain_result("游戏数据尚未就绪，请稍后再试。")
             return
-        ctx = build_banners_context(game_data)
+        ctx = build_banners_context(game_data, page=self._page(event))
         yield await self._reply_card(event, "banners/banners.html", ctx, banners_text)
 
     @filter.command("fgo卡池预告", alias={"fgo预告"})
@@ -1318,7 +1345,7 @@ class ChaldeaPlugin(Star):
         if game_data.is_empty():
             yield event.plain_result("游戏数据尚未就绪，请稍后再试。")
             return
-        ctx = build_banners_context(game_data, upcoming=True)
+        ctx = build_banners_context(game_data, upcoming=True, page=self._page(event))
         yield await self._reply_card(event, "banners/banners.html", ctx, banners_text)
 
     @filter.command("fgo更新数据")

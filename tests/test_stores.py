@@ -7,8 +7,10 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -18,9 +20,9 @@ from tests.framework_stub import ensure_framework_stubs
 
 ensure_framework_stubs()
 
+from core.fgo_cn import server_label, server_of  # noqa: E402
 from core.gacha import KIND_EQUIP, record_dedup_key  # noqa: E402
 from core.gacha_store import GachaStore, SnapshotStore, account_file_stem  # noqa: E402
-from core.fgo_cn import server_label, server_of  # noqa: E402
 from core.store import Store  # noqa: E402
 
 
@@ -183,6 +185,22 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.store.path.write_text("{not json", encoding="utf-8")
         self.assertEqual(await self.store.all_users(), {})
 
+    async def test_writes_preserve_unreadable_or_malformed_data(self) -> None:
+        gacha = GachaStore(Path(self.tmp.name))
+        for path, write, bad in (
+            (self.store.path, lambda: self.store.add_account("new"), '{"users":{"old":null}}'),
+            (self.store.path, lambda: self.store.add_account("new"), '{"users":{"old":{"umos":1}}}'),
+            (gacha._path("u", "a"), lambda: gacha.merge("u", "a", []), '{"records":[null]}'),
+            (gacha._path("u", "a"), lambda: gacha.merge("u", "a", []), '{"records":[{"ts":"invalid"}]}'),
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for raw in ("{truncated", "[]", "{}", bad):
+                with self.subTest(path=path, raw=raw):
+                    path.write_text(raw)
+                    with self.assertRaises(OSError):
+                        await write()
+                    self.assertEqual(path.read_text(), raw)
+
     def test_server_helpers(self) -> None:
         self.assertEqual(server_of("B服"), "android")
         self.assertEqual(server_of(" 安卓 "), "android")
@@ -236,6 +254,14 @@ class GachaStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.store.merge("u1", "cn:a1", [first, second]), (2, 2))
         self.assertEqual(await self.store.merge("u1", "cn:a1", [dict(first), dict(second)]), (0, 2))
 
+    async def test_same_item_and_second_in_different_banners(self) -> None:
+        rows = [record(1000, 9400340, "万华镜", banner_id=b) for b in (5001, 5002)]
+        self.assertEqual(await self.store.merge("u", "a", rows), (2, 2))
+        self.assertEqual(await self.store.merge("u", "a", rows[::-1]), (0, 2))
+        self.assertEqual(await self.store.merge("u", "a", [record(1000, 9400340, "万华镜")]), (0, 2))
+        history = await self.store.get("u", "a")
+        self.assertEqual({r["banner_id"] for r in history["records"]}, {5001, 5002})
+
     async def test_replace_clear_and_isolation_between_users(self) -> None:
         await self.store.merge("u1", "cn:a1", [record(1000, 9400010, "顽强", rarity=1)])
         await self.store.merge("u2", "cn:a1", [record(1000, 9400340, "万华镜")])
@@ -261,6 +287,15 @@ class GachaStoreTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len((await self.store.get("u1", "cn:a1"))["records"]), 9)
 
+    async def test_failed_replace_leaves_only_the_original_private_file(self) -> None:
+        await self.store.merge("u", "a", [record(1, 1, "原记录")])
+        path = self.store._path("u", "a")
+        before = path.read_bytes()
+        with patch("core.storage.os.replace", side_effect=PermissionError), self.assertRaises(PermissionError):
+            await self.store.merge("u", "a", [record(2, 2, "新记录")])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
     async def test_sync_state_survives_merges_and_replaces(self) -> None:
         await self.store.set_sync("u1", "cn:a1", {"5001": 33})
         await self.store.merge("u1", "cn:a1", [record(1000, 9400010, "顽强", rarity=1)])
@@ -277,6 +312,35 @@ class GachaStoreTests(unittest.IsolatedAsyncioTestCase):
         # per-account and per-user isolation
         self.assertEqual((await self.store.get("u1", "cn:a2"))["sync"]["banners"], {})
         self.assertEqual((await self.store.get("u2", "cn:a1"))["sync"]["banners"], {})
+
+    async def test_cancelled_merge_does_not_overwrite_a_later_clear(self) -> None:
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+        merge = self.store._merge
+
+        def delayed_merge(path, rows):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(5):
+                raise TimeoutError("merge not released")
+            return merge(path, rows)
+
+        with patch.object(self.store, "_merge", side_effect=delayed_merge):
+            writer = asyncio.create_task(self.store.merge("u", "a", [record(1, 123, "万华镜")]))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                writer.cancel()
+                await asyncio.sleep(0)
+                writer.cancel()
+                clear = asyncio.create_task(self.store.clear("u", "a"))
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                self.assertFalse(clear.done())
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await writer
+            self.assertTrue(await clear)
+        self.assertFalse(self.store._path("u", "a").exists())
 
     async def test_snapshot_store_round_trip(self) -> None:
         self.assertIsNone(await self.snapshots.get("u1", "cn:a1"))

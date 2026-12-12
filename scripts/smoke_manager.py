@@ -13,7 +13,7 @@ the plugin to the genuine plugin manager, exactly as the dashboard does on start
 Everything lives under a scratch ``ASTRBOT_ROOT`` (the plugin directory is symlinked into
 it), so the running bot, its config and its database are never touched.
 
-Run with AstrBot's own Python environment (Chromium is needed for the render check):
+Run with AstrBot's own Python environment (a local t2i service is needed for the render check):
 
     python scripts/smoke_manager.py [--keep]
 """
@@ -51,6 +51,12 @@ class MinimalContext:
     _star_manager: Any = None
 
     def __init__(self) -> None:
+        try:
+            from astrbot.core.star.plugin_service import PluginServiceRegistry
+        except ModuleNotFoundError:
+            pass  # Older AstrBot versions do not have a plugin service registry.
+        else:
+            self.service = PluginServiceRegistry()
         self._stars: list[Any] = []
         self.sent: list[Any] = []
 
@@ -229,7 +235,7 @@ async def _run(scratch: Path) -> int:
     check("fgo抽卡 renders through the manager-loaded instance", bool(new_images) and all(os.path.getsize(p) > 20_000 for p in new_images), f"{len(new_images)} image(s)")
     check("account data stored under the scratch root", (scratch / "data" / "plugin_data" / PLUGIN_DIR_NAME / "accounts.json").exists())
 
-    # dashboard "disable": terminate() must run and release the browser
+    # dashboard "disable": terminate() must run and release the renderer
     had_renderer = getattr(plugin, "_renderer", None) is not None
     had_client = getattr(plugin, "_fgo_client", None)
     await manager.turn_off_plugin(PLUGIN_DIR_NAME)

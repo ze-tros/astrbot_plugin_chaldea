@@ -1,50 +1,16 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-
-<head>
-  <meta charset="UTF-8">
-  <title>{{ title }}</title>
-  <link rel="stylesheet" href="{{ pluResPath }}common/base.css">
-  <link rel="stylesheet" href="{{ pluResPath }}inventory/inventory.css">
-</head>
-
-<body>
-  <div class="card inv">
-    <header class="top">
-      <div>
-        <h1 class="title">{{ title }}</h1>
-        <p class="subtitle">{{ subtitle }} · {{ total }} 种 · 第 {{ page }} / {{ pages }} 页</p>
-      </div>
-      <div class="tabs">
-        {% for tab in tabs %}
-        <span class="tab {{ 'tab-active' if tab.active }}">{{ tab.label }} {{ tab.count }}</span>
-        {% endfor %}
-      </div>
-    </header>
-
-    {% if rows %}
-    <div class="inv-grid">
-      {% for row in rows %}
-      <div class="inv-tile">
-        {% if row.face %}
-        <img class="face face-sm inv-icon" src="{{ row.face }}" alt="" onerror="this.style.visibility='hidden'">
-        {% else %}
-        <div class="face face-sm inv-icon"></div>
-        {% endif %}
-        <div class="inv-name" title="{{ row.name }}">{{ row.name }}</div>
-        <div class="inv-num">×{{ '{:,}'.format(row.num) }}</div>
-      </div>
-      {% endfor %}
-    </div>
-    {% else %}
-    <div class="empty">同步的账号数据中没有这一类道具</div>
-    {% endif %}
-
-    <footer class="foot">
-      <span>同步 {{ capturedAt }} · 切换分类：fgo素材 养成素材 / 棋子 / 硬币{% if nextTip %} · 下一页：{{ nextTip }}{% endif %}</span>
-      <span>{{ copyright }}</span>
-    </footer>
+{% extends "common/card.html" %}
+{% from "common/ui.html" import face %}
+{% block meta %}<p class="meta">{{ subtitle }} · 共 {{ total }} 种 · 数量从高到低</p>{% endblock %}
+{% block content %}
+<div class="stock">
+  {% for row in rows %}
+  <div class="line">
+    {{ face(row, 'item') }}
+    <div class="grow"><div class="muted">{{ row.name }}</div><b class="teal">{{ '{:,}'.format(row.num) }}</b></div>
   </div>
-</body>
-
-</html>
+  {% endfor %}
+</div>
+{% if not rows %}<div class="empty">暂无库存记录</div>{% endif %}
+{% if tabs|length > 1 %}<section class="muted">可查分类　{{ tabs|map(attribute='label')|join(' / ') }}</section>{% endif %}
+{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ pluResPath }}inventory/inventory.css">{% endblock %}

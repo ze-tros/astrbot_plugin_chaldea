@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 from typing import Any
 
 from .gamedata import (
@@ -207,7 +210,7 @@ def parse_timestamp(
 
 def _epoch_number(value: float, *, fallback: int) -> tuple[int, bool]:
     """Intercept epoch values given in seconds, milliseconds, microseconds or nanoseconds."""
-    if value <= 0:
+    if not math.isfinite(value) or value <= 0:
         return fallback, False
     if value >= 1e17:
         value /= 1e9
@@ -215,7 +218,7 @@ def _epoch_number(value: float, *, fallback: int) -> tuple[int, bool]:
         value /= 1e6
     elif value >= 1e11:
         value /= 1e3
-    return int(value), True
+    return (int(value), True) if value < 253402300800 else (fallback, False)
 
 
 def parse_rarity(value: Any) -> int | None:
@@ -243,7 +246,7 @@ def parse_rarity(value: Any) -> int | None:
     match = re.fullmatch(r"(ssr|sr|r|uc|c)(?![a-z])", lowered)
     if match:
         return {"ssr": 5, "sr": 4, "r": 3, "uc": 2, "c": 1}[match.group(1)]
-    return int(lowered) if lowered.isdigit() and len(lowered) == 1 else None
+    return int(lowered) if lowered.isdecimal() and len(lowered) == 1 else None
 
 
 def parse_kind(value: Any) -> str:
@@ -444,7 +447,7 @@ def normalize_record(
         "class_name": resolved.class_name,
         "banner_id": int(banner_id or 0),
         "is_new": is_new,
-        "time_exact": bool(exact),
+        "time_exact": bool(exact) and data.get("timeexact") is not False,
         "source": source,
     }
 
@@ -488,7 +491,7 @@ def record_identity(record: dict[str, Any]) -> str:
 
 def record_dedup_key(record: dict[str, Any]) -> str:
     """Stable key for one pull: what was pulled, when, and where in its summon session."""
-    return f"{record_digest(record)}:{int(record.get('n') or 0)}"
+    return f"{record_digest(record)}:{batch_key(record)[1]}:{int(record.get('n') or 0)}"
 
 
 def record_digest(record: dict[str, Any]) -> str:
@@ -574,17 +577,15 @@ _LINE_QUOTES = "\"'“”‘’「」『』《》"
 _LINE_BRACKETS = "[]()（）〔〕【】"
 
 
-def _clean_lines(text: str) -> list[tuple[int, str]]:
+def _clean_lines(text: str) -> Iterator[tuple[int, str]]:
     """Drop code-fence markers, blank and comment lines, keeping original line numbers."""
-    out: list[tuple[int, str]] = []
-    for lineno, raw in enumerate(str(text or "").splitlines(), 1):
+    for lineno, raw in enumerate(StringIO(text, newline=None), 1):
         line = raw.replace("\u200b", "").replace("\ufeff", "").strip()
         if line.startswith("```"):
             continue
         if not line or line.startswith(("#", "//")):
             continue
-        out.append((lineno, line))
-    return out
+        yield lineno, line
 
 
 def _line_rarity(token: str) -> int | None:
@@ -617,21 +618,25 @@ def parse_record_lines(
     so a whole ten-pull only needs its timestamp once. A trailing ``x3`` repeats an item.
     """
     result = ImportResult()
-    lines = _clean_lines(text)
-    if not lines:
-        result.errors.append("没有可解析的记录行。")
-        return result
-
     sticky_ts: int | None = None
+    sticky_exact = False
     sticky_banner = 0
-    for lineno, line in lines:
+    lineno = 0
+    for lineno, line in _clean_lines(text):
+        if len(result.records) >= MAX_IMPORT_RECORDS:
+            _truncated(result)
+            break
+        if len(line) > 4096:
+            result.skipped += 1
+            _append_error(result, f"第 {lineno} 行过长，已跳过。")
+            continue
         body = line
         banner_match = _LINE_BANNER_RE.search(body)
         if banner_match:
             sticky_banner = int(banner_match.group(1) or banner_match.group(2))
             body = (body[: banner_match.start()] + " " + body[banner_match.end():]).strip()
 
-        ts, exact = sticky_ts, True
+        ts, exact = sticky_ts, sticky_exact
         time_match = _LINE_TIME_RE.match(body)
         if time_match:
             ts, exact = parse_timestamp(
@@ -639,7 +644,7 @@ def parse_record_lines(
                 now=now,
                 tz_offset=tz_offset,
             )
-            sticky_ts = ts
+            sticky_ts, sticky_exact = ts, exact
             body = body[time_match.end():].strip()
 
         tokens = body.split()
@@ -681,29 +686,31 @@ def parse_record_lines(
         if not name:
             continue
 
-        for _ in range(max(1, min(count, 100))):
-            record = normalize_record(
-                markers | {"name": name, "ts": ts},
-                game_data,
-                now=now,
-                source=source,
-                default_ts=now,
-                banner_id=sticky_banner,
-                tz_offset=tz_offset,
-            )
-            if record is None:
-                result.skipped += 1
-                _append_error(result, f"第 {lineno} 行无法识别：{line[:40]}")
-                break
-            if not exact or ts is None:
-                record["time_exact"] = False
-                result.untimed += 1
-            result.records.append(record)
+        record = normalize_record(
+            markers | {"name": name, "ts": ts},
+            game_data,
+            now=now,
+            source=source,
+            default_ts=now,
+            banner_id=sticky_banner,
+            tz_offset=tz_offset,
+        )
+        if record is None:
+            result.skipped += 1
+            _append_error(result, f"第 {lineno} 行无法识别：{line[:40]}")
+            continue
+        if not exact or ts is None:
+            record["time_exact"] = False
+        copies = max(1, min(count, 100))
+        room = MAX_IMPORT_RECORDS - len(result.records)
+        result.records.extend(dict(record) for _ in range(min(copies, room)))
+        if copies > room:
+            _truncated(result)
+            break
 
-    if len(result.records) > MAX_IMPORT_RECORDS:
-        _append_error(result, f"单次最多导入 {MAX_IMPORT_RECORDS} 条，已截断。")
-        result.records = result.records[:MAX_IMPORT_RECORDS]
-
+    if not lineno:
+        result.errors.append("没有可解析的记录行。")
+    result.untimed = sum(not r["time_exact"] for r in result.records)
     assign_occurrences(result.records)
     result.unresolved = sum(1 for record in result.records if not record["svt_id"])
     return result
@@ -730,12 +737,11 @@ def parse_import_payload(
     if not items:
         result.errors.append("没有找到抽卡记录。")
         return result
-    items = _flatten_groups(items, game_data)
-    if len(items) > MAX_IMPORT_RECORDS:
-        _append_error(result, f"单次最多导入 {MAX_IMPORT_RECORDS} 条，已截断。")
-        items = items[:MAX_IMPORT_RECORDS]
-
-    for index, item in enumerate(items, 1):
+    for index, item in enumerate(_flatten_groups(items, game_data), 1):
+        room = MAX_IMPORT_RECORDS - len(result.records)
+        if room <= 0 or index > MAX_IMPORT_RECORDS:
+            _truncated(result)
+            break
         if isinstance(item, str):
             line = " ".join(item.split())
             if not line:
@@ -744,8 +750,12 @@ def parse_import_payload(
                 line, game_data, now=now, source=source, tz_offset=tz_offset
             )
             if line_result.records:
-                result.records.extend(line_result.records)
-                result.untimed += line_result.untimed
+                kept = line_result.records[:room]
+                result.records.extend(kept)
+                result.untimed += sum(not r["time_exact"] for r in kept)
+                if len(line_result.records) > room or line_result.errors:
+                    _truncated(result)
+                    break
             else:
                 result.skipped += 1
                 _append_error(result, f"第 {index} 条无法识别：{line[:30]}")
@@ -876,14 +886,14 @@ def _import_draw_history(
             record["row"] = row_info
         copies = max(1, min(MAX_COPIES_PER_ROW, _int_of(row.get("num"), 1)))
         resolved = game_data.get_servant(record["svt_id"]) is not None or game_data.get_equip(record["svt_id"]) is not None
-        for _ in range(copies):
-            result.records.append(dict(record))
+        room = MAX_IMPORT_RECORDS - len(result.records)
+        kept = min(copies, room)
+        result.records.extend(dict(record) for _ in range(kept))
         if not resolved:
-            result.unresolved += copies
-        if len(result.records) > MAX_IMPORT_RECORDS:
-            _append_error(result, f"单次最多导入 {MAX_IMPORT_RECORDS} 条，已截断。")
+            result.unresolved += kept
+        if copies > room:
+            _truncated(result)
             break
-    del result.records[MAX_IMPORT_RECORDS:]
     assign_occurrences(result.records)
     return result
 
@@ -921,6 +931,11 @@ def _int_of(value: Any, default: int = 0) -> int:
         return default
 
 
+def _truncated(result: ImportResult) -> None:
+    result.errors.insert(0, f"单次最多导入 {MAX_IMPORT_RECORDS} 条，已截断。")
+    del result.errors[MAX_IMPORT_ERRORS:]
+
+
 def _append_error(result: ImportResult, message: str) -> None:
     if len(result.errors) < MAX_IMPORT_ERRORS:
         result.errors.append(message)
@@ -945,12 +960,11 @@ def _extract_items(data: Any) -> list[Any]:
     return []
 
 
-def _flatten_groups(items: list[Any], game_data: GameData) -> list[Any]:
+def _flatten_groups(items: list[Any], game_data: GameData) -> Iterator[Any]:
     """Expand ``{"gachaId": .., "items": [...]}`` groups, inheriting banner and time."""
-    out: list[Any] = []
     for group in items:
         if not isinstance(group, dict):
-            out.append(group)
+            yield group
             continue
         data = _norm_keys(group)
         own_item = _pick(data, _NAME_KEYS) is not None or _pick(data, _ID_KEYS) is not None
@@ -958,7 +972,7 @@ def _flatten_groups(items: list[Any], game_data: GameData) -> list[Any]:
             (key for key in _NESTED_LIST_KEYS if isinstance(data.get(key), list)), ""
         )
         if not inner_key:
-            out.append(group)
+            yield group
             continue
         banner_id = _banner_from_item(group, game_data)
         group_ts = _pick(data, _TS_KEYS)
@@ -969,10 +983,9 @@ def _flatten_groups(items: list[Any], game_data: GameData) -> list[Any]:
                     merged["bannerId"] = banner_id
                 if group_ts is not None and _pick(_norm_keys(entry), _TS_KEYS) is None:
                     merged["ts"] = group_ts
-                out.append(merged)
+                yield merged
             else:
-                out.append(entry)
-    return out
+                yield entry
 
 
 def match_banner(game_data: GameData, value: Any) -> int:
@@ -983,8 +996,8 @@ def match_banner(game_data: GameData, value: Any) -> int:
     text = str(value or "").strip()
     if not text:
         return 0
-    if text.isdigit():
-        return int(text)
+    if text.isdecimal():
+        return int(text) if len(text) <= 18 else 0
     wanted = re.sub(r"\s+", "", text).casefold()
 
     def answers(banner: Any) -> list[str]:

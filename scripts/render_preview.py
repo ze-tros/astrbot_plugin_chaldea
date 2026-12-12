@@ -1,9 +1,9 @@
 """Render preview images for every card using the bundled CN data and demo content.
 
-Usage (run with AstrBot's Python environment, needs Playwright Chromium):
-    python scripts/render_preview.py [OUT_DIR] [TEMPLATE ...]
+Usage (requires a local AstrBot t2i service):
+    python scripts/render_preview.py [OUT_DIR] [NAME ...]
 
-``TEMPLATE`` is a snapshot key such as ``help/help.html``; omit it to render all cards.
+``NAME`` is a snapshot key such as ``help``; omit it to render all cards.
 The script installs the same lightweight AstrBot stubs as the test suite, so it does not
 touch the running bot or its data.
 """
@@ -50,7 +50,7 @@ from astrbot_plugin_chaldea.core.gacha_cards import (  # noqa: E402
     build_trend_context,
 )
 from astrbot_plugin_chaldea.core.gamedata import GameData  # noqa: E402
-from astrbot_plugin_chaldea.core.render import Renderer  # noqa: E402
+from astrbot_plugin_chaldea.core.render import CARD_WIDTH, Renderer  # noqa: E402
 
 RESOURCES = ROOT / "resources"
 
@@ -307,7 +307,8 @@ def _old_account(data: GameData, snapshot: dict[str, Any], records: list[dict[st
 def build_contexts() -> dict[str, tuple[dict[str, Any], int, str]]:
     """Map ``name -> (context, viewport_width, template)`` for every card."""
     random.seed(7)
-    now = int(time.time())
+    # Fixed date within the bundled Caster campaign so samples stay useful offline.
+    now = 1795672800
     data = GameData(json.loads((RESOURCES / "gamedata" / "gamedata_CN.json").read_text(encoding="utf-8")))
     snapshot = parse_toplogin(_demo_toplogin(data, now), data, now=now - 600)
     qq = "123456789"
@@ -319,20 +320,21 @@ def build_contexts() -> dict[str, tuple[dict[str, Any], int, str]]:
     old_account = _old_account(data, snapshot, trend_result["records"], now)
     rarity, class_key, keyword, page = parse_box_filters(["5星"])
     return {
-        "help": (build_help_context(), 1240, "help/help.html"),
+        "help": (build_help_context(), CARD_WIDTH, "help/help.html"),
+        "help-admin": (build_help_context(2), CARD_WIDTH, "help/help.html"),
         # the handler gives this card only the QQ number: its title is the 御主名 already
-        "account": (build_account_context({**account, "name": f"QQ {qq}"}, snapshot, now=now), 1100, "account/account.html"),
-        "box": (build_box_context(snapshot, data, min_rarity=rarity, class_key=class_key, keyword=keyword, page=page), 1100, "box/box.html"),
-        "inventory": (build_inventory_context(snapshot, data, category="material"), 1100, "inventory/inventory.html"),
-        "gacha-counts": (build_gacha_counts_context(old_account, data, records=trend_result["records"]), 1100, "gacha-counts/gacha-counts.html"),
-        "analysis": (build_analysis_context(result, account, data, now=now, snapshot=old_account), 1140, "gacha/analysis.html"),
-        "pity": (build_pity_context(result, account, now=now, snapshot=old_account, game_data=data), 920, "gacha/pity.html"),
-        "records": (build_record_context(result, account, data, snapshot=old_account), 760, "gacha/records.html"),
-        "five": (build_five_context(result, account, data, snapshot=snapshot), 1100, "gacha/five.html"),
-        "trend": (build_trend_context(trend_result, account, data, now=now, snapshot=old_account), 1140, "gacha/trend.html"),
+        "account": (build_account_context({**account, "name": f"QQ {qq}"}, snapshot, now=now), CARD_WIDTH, "account/account.html"),
+        "box": (build_box_context(snapshot, data, min_rarity=rarity, class_key=class_key, keyword=keyword, page=page), CARD_WIDTH, "box/box.html"),
+        "inventory": (build_inventory_context(snapshot, data, category="material"), CARD_WIDTH, "inventory/inventory.html"),
+        "gacha-counts": (build_gacha_counts_context(old_account, data, records=trend_result["records"]), CARD_WIDTH, "gacha-counts/gacha-counts.html"),
+        "analysis": (build_analysis_context(result, account, data, now=now, snapshot=old_account), CARD_WIDTH, "gacha/analysis.html"),
+        "pity": (build_pity_context(result, account, now=now, snapshot=old_account, game_data=data), CARD_WIDTH, "gacha/pity.html"),
+        "records": (build_record_context(result, account, data, snapshot=old_account), CARD_WIDTH, "gacha/records.html"),
+        "five": (build_five_context(result, account, data, snapshot=snapshot), CARD_WIDTH, "gacha/five.html"),
+        "trend": (build_trend_context(trend_result, account, data, now=now, snapshot=old_account), CARD_WIDTH, "gacha/trend.html"),
         "trend-local": (
             build_trend_context(trend_result, account, data, now=now, include_history=False),
-            1140,
+            CARD_WIDTH,
             "gacha/trend.html",
         ),
         "board": (build_board_context([
@@ -340,9 +342,9 @@ def build_contexts() -> dict[str, tuple[dict[str, Any], int, str]]:
             {"name": "月之珊瑚", "total": 905, "five": 14, "avg_five": 64.6, "up_rate": 71.4, "luck": "欧皇"},
             {"name": "非酋法师", "total": 412, "five": 2, "avg_five": 206.0, "up_rate": 50.0, "luck": "非酋"},
             {"name": "新御主", "total": 90, "five": 1, "avg_five": 90.0, "up_rate": None, "luck": "样本不足"},
-        ], scope_label="本群"), 1000, "gacha/board.html"),
-        "banners": (build_banners_context(data, now=now), 1100, "banners/banners.html"),
-        "banners-upcoming": (build_banners_context(data, upcoming=True, now=now, limit=5), 1100, "banners/banners.html"),
+        ], scope_label="本群"), CARD_WIDTH, "gacha/board.html"),
+        "banners": (build_banners_context(data, now=now), CARD_WIDTH, "banners/banners.html"),
+        "banners-upcoming": (build_banners_context(data, upcoming=True, now=now - 7 * 86400), CARD_WIDTH, "banners/banners.html"),
     }
 
 
@@ -351,17 +353,21 @@ async def main() -> int:
     out_dir = Path(args.pop(0)) if args and "/" in args[0] else Path("/tmp/chaldea_preview")
     wanted = set(args)
     contexts = build_contexts()
+    if wanted - contexts.keys():
+        raise SystemExit(f"Unknown previews: {sorted(wanted - contexts.keys())}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    renderer = Renderer(RESOURCES, out_dir / "cache", 60000)
+    renderer = Renderer(RESOURCES, out_dir / "render_cache", 60000)
     failed = 0
     try:
         for name, (ctx, width, template) in contexts.items():
             if wanted and name not in wanted:
                 continue
             started = time.time()
-            path = await renderer.render_html(template, ctx, viewport_width=width, image_type="png")
+            path = await renderer.render_html(template, ctx, viewport_width=width, image_type="jpeg")
             if path is None:
                 failed += 1
+            else:
+                path = path.replace(out_dir / f"{name}.jpg")
             print(f"{name}: {'OK ' + str(path) if path else 'FAILED'} ({time.time() - started:.1f}s)")
     finally:
         await renderer.close()
